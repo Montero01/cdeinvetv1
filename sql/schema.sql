@@ -148,7 +148,7 @@ select jsonb_build_object(
 $$;
 
 create function invd_private.command(p_action text,p_request_id uuid,p_payload jsonb) returns jsonb language plpgsql security definer set search_path='' as $$
-declare actor public.profiles;session public.inventarydaily_table;box public.inventarydaily_table;prev public.inventarydaily_table;row_id uuid;sid uuid;out jsonb;v jsonb;x jsonb;ids jsonb:='[]';d date;cat text;val text;n integer;qty numeric;existing_id uuid;canonical text;source_kind text;balance jsonb;available_q bigint;available_d bigint;move_q bigint;move_d bigint;from_loc text;to_loc text;new_box_id uuid;event_time timestamptz;
+declare actor public.profiles;session public.inventarydaily_table;box public.inventarydaily_table;prev public.inventarydaily_table;row_id uuid;sid uuid;out jsonb;v jsonb;x jsonb;ids jsonb:='[]';d date;cat text;val text;n integer;qty numeric;existing_id uuid;canonical text;source_kind text;balance jsonb;available_q bigint;available_d bigint;move_q bigint;move_d bigint;from_loc text;to_loc text;new_box_id uuid;event_time timestamptz;batch_action text;batch_results jsonb;batch_quantity bigint;batch_damaged bigint;batch_box_ids jsonb;
 begin
 if not invd_private.allowed() then raise exception 'Seu perfil não tem acesso ao inventário.' using errcode='42501';end if;
 if p_action in('inventory_delete','box_delete','reorder_rule_save') and not invd_private.manager() then raise exception 'Somente gerência, diretoria e master podem excluir ou gerenciar parâmetros de reposição.' using errcode='42501';end if;
@@ -159,7 +159,39 @@ select * into prev from public.inventarydaily_table where kind='log' and data->>
 if prev.id is not null then
  if prev.created_by<>actor.id or prev.data->>'action'<>p_action or prev.data->'payload'<>p_payload then raise exception 'Identificador de requisição já utilizado.';end if;
  return prev.data->'result';end if;
-if p_action in('stock_repack','stock_writeoff','stock_transfer','stock_unpack')then
+if p_action='stock_batch'then
+-- Uma requisição = uma transação. Validação/falha em qualquer caixa desfaz todo o lote.
+batch_action:=p_payload->>'action';
+if batch_action is null or batch_action not in('stock_unpack','stock_transfer','stock_writeoff')then raise exception 'Selecione uma ação em lote válida.';end if;
+if length(trim(coalesce(p_payload->>'reason','')))not between 3 and 2000 then raise exception 'Informe o motivo da movimentação (de 3 a 2000 caracteres).';end if;
+if coalesce(jsonb_typeof(p_payload->'items'),'null')<>'array'then raise exception 'Selecione de 1 a 100 caixas para a ação em lote.';end if;
+n:=jsonb_array_length(p_payload->'items');
+if n not between 1 and 100 then raise exception 'Selecione de 1 a 100 caixas para a ação em lote.';end if;
+batch_box_ids:='[]';
+for x in select value from jsonb_array_elements(p_payload->'items')loop
+ if jsonb_typeof(x)<>'object' or coalesce(jsonb_typeof(x->'box_id'),'null')<>'string' or coalesce(jsonb_typeof(x->'updated_at'),'null')<>'string' or nullif(trim(x->>'updated_at'),'')is null then raise exception 'Atualize os itens e selecione as caixas novamente.';end if;
+ begin existing_id:=(x->>'box_id')::uuid;event_time:=(x->>'updated_at')::timestamptz;exception when others then raise exception 'Identificação ou versão da caixa inválida. Atualize os itens.';end;
+ if existing_id is null or event_time is null or not isfinite(event_time)then raise exception 'Identificação ou versão da caixa inválida. Atualize os itens.';end if;
+ if batch_box_ids@>jsonb_build_array(existing_id)then raise exception 'Uma caixa não pode aparecer duas vezes no mesmo lote.';end if;
+ batch_box_ids:=batch_box_ids||jsonb_build_array(existing_id);
+end loop;
+-- Ordem estável e versões verificadas antes de modificar a primeira caixa.
+for x in select value from jsonb_array_elements(p_payload->'items')order by(value->>'box_id')::uuid loop
+ select *into box from public.inventarydaily_table where id=(x->>'box_id')::uuid and kind='box'for update;
+ if box.id is null or box.data->>'status'<>'sealed' or coalesce((box.data->>'sheets')::bigint,0)<1 then raise exception 'Todas as caixas do lote devem estar fechadas e com saldo disponível.';end if;
+ if box.updated_at is distinct from (x->>'updated_at')::timestamptz then raise exception 'Uma caixa foi alterada desde a seleção. Atualize os itens e confira o lote novamente.';end if;
+end loop;
+batch_results:='[]';ids:='[]';batch_quantity:=0;batch_damaged:=0;
+for x in select value from jsonb_array_elements(p_payload->'items')loop
+ select *into box from public.inventarydaily_table where id=(x->>'box_id')::uuid and kind='box';
+ v:=jsonb_build_object('source','box','box_id',box.id,'quantity',(box.data->>'sheets')::bigint,'damaged',(box.data->>'damaged')::bigint,'reason',trim(p_payload->>'reason'),'batch_request_id',p_request_id);
+ if batch_action='stock_transfer'then v:=v||jsonb_build_object('to_warehouse',p_payload->>'to_warehouse');end if;
+ out:=invd_private.command(batch_action,gen_random_uuid(),v);
+ batch_results:=batch_results||jsonb_build_array(out);ids:=ids||jsonb_build_array(out->>'id');
+ batch_quantity:=batch_quantity+(out->>'quantity')::bigint;batch_damaged:=batch_damaged+(out->>'damaged')::bigint;
+end loop;
+out:=jsonb_build_object('action',batch_action,'count',n,'ids',ids,'box_ids',batch_box_ids,'quantity',batch_quantity,'damaged',batch_damaged,'results',batch_results);
+elsif p_action in('stock_repack','stock_writeoff','stock_transfer','stock_unpack')then
 if length(trim(coalesce(p_payload->>'reason','')))not between 3 and 2000 then raise exception 'Informe o motivo da movimentação (de 3 a 2000 caracteres).';end if;
 source_kind:=case when p_action='stock_repack'then'loose'when p_action='stock_unpack'then'box'else p_payload->>'source'end;
 if source_kind is null or source_kind not in('box','loose')then raise exception 'Selecione caixa ou chapas avulsas.';end if;

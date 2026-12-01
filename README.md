@@ -135,6 +135,22 @@ Em **Itens**, caixas abertas e caixas sem saldo ficam no bloco **Relação de Ca
 
 Nas caixas encerradas, **Chapas na entrada** é uma quantidade histórica, sem somá-la novamente ao saldo disponível. Transferências, reagrupamentos e contagens avulsas antigas não são classificados como baixas. Essa organização é apenas visual: preserva os registros, os saldos, as permissões e a rotina de validação do inventário.
 
+## Seleção de itens e ações em lote
+
+Em **Itens**, as caixas fechadas com saldo e fora de locais em conferência possuem uma caixa de seleção. **Selecionar visíveis** marca somente as caixas elegíveis do filtro atual. É possível filtrar outro galpão e acrescentar caixas à mesma seleção; o contador informa quantas selecionadas estão fora do filtro. **Limpar seleção** remove todas as marcações. Caixas não localizadas e registros arquivados não podem entrar em movimentações em lote.
+
+As ações disponíveis são **Caixas para avulsas**, **Transferir selecionadas** e **Baixar selecionadas**, para até 100 caixas por lote. Todas operam sobre caixas inteiras. A janela de confirmação consulta os dados atuais e apresenta códigos, origens, chapas e avarias; exige motivo e confirmação explícita. Na transferência, todas vão para o mesmo destino, que deve ser diferente das origens e estar fora de conferência. A baixa retira integralmente as chapas das caixas listadas; retiradas parciais continuam disponíveis no ajuste individual.
+
+O servidor confere a versão de cada caixa depois da prévia. Se alguma estiver alterada, indisponível ou em local com inventário ativo, o lote inteiro é recusado, sem execução parcial. Repetir a mesma requisição após falha de rede retorna o resultado anterior sem movimentar novamente. Cada operação conserva a autoria e o motivo no log; um registro adicional vincula todas as operações ao lote. Não há exclusão gerencial em lote nem ampliação de permissões.
+
+`sql/stock-batch.sql` atualiza a função existente, usando a mesma `inventarydaily_table`. `tests/stock-batch.sql` valida autorização, 1–100 caixas, versões antigas, duplicidade, saldos/avarias, abertura, transferência, baixa, desfazimento integral de falhas, bloqueios de conferência e auditoria em transação com rollback.
+
+## Filtros com múltiplas opções
+
+Na **Visão geral** e em **Itens**, os filtros de galpão, tipo, cor e espessura permitem marcar várias opções. O resumo do seletor permanece compacto e usa +/−. **Todos** marca as opções; **Limpar** remove as escolhas, deixando o campo sem restrição. Dentro do mesmo campo, vale qualquer opção selecionada; entre campos, todos os critérios precisam ser atendidos. Exemplo: G1 ou G2, com vidro comum ou laminado, de 6 ou 8 mm.
+
+Na Visão geral, **Aplicar filtros** atualiza os indicadores e os gráficos; em Itens, as marcações filtram a lista e o arquivo recolhido imediatamente. Datas continuam recortando o histórico de conferências, e os mínimos/alvos de reposição continuam globais por combinação de vidro. Seleções repetidas ou equivalentes não duplicam os saldos. `tests/analytics.mjs` verifica cálculos e históricos com múltiplas opções; o QA DOM cobre os seletores, a seleção entre recortes e a confirmação dos lotes.
+
 `sql/box-to-loose.sql` registra a implantação da abertura manual. `tests/box-to-loose.sql` verifica operador, conservação de saldo/avarias, autoria, auditoria, reenvio, reagrupar/transferir/baixar, contagens por local e bloqueio durante conferência, em uma transação com rollback. Os testes de BI e DOM verificam as exportações e a abreviação somente visual dos códigos.
 
 ## Dispersão e médias entre contagens

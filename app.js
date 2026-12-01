@@ -1,7 +1,8 @@
 import * as U from './utils.js?v=20261127-avulsas-export';
-import {buildAnalytics,validateRule,currentStock,stockItemRows,stockSummaryRows} from './analytics.js?v=20261127-avulsas-export';
+import {buildAnalytics,validateRule,currentStock,stockItemRows,stockSummaryRows,matchesStockFilters} from './analytics.js?v=20261201-lotes-filtros';
 import {renderInventoryChart} from './charts.js?v=20261127-operacoes';
 import {photoSource,formatEntryDate} from './photos.js?v=20261126-photo';
+import {createMultiFilter} from './filters.js?v=20261201-lotes-filtros';
 
 const $=id=>document.getElementById(id);
 const el=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!==undefined)n.textContent=String(text);return n;};
@@ -83,7 +84,7 @@ function statsSummary(boxes,loose=[]){const s=U.summarize(boxes,loose);return {s
 function overview(main){
  const current=active(),analytics=buildAnalytics(rows,dashboardFilters),globalAnalytics=buildAnalytics(rows,{}),k=analytics.kpis,meta=analytics.meta;const hasReorderRules=analytics.replenishment.some(r=>r.enabled);
  const completed=kinds('inventory').filter(r=>r.data.status==='closed').sort((a,b)=>b.work_date.localeCompare(a.work_date)||b.created_at.localeCompare(a.created_at))[0];
- const matches=row=>{const d=row.data;return ['warehouse','type','color'].every(key=>!dashboardFilters[key]||U.catalogKey(d[key])===U.catalogKey(dashboardFilters[key]))&&(!dashboardFilters.thickness_mm||Number(d.thickness_mm)===Number(dashboardFilters.thickness_mm));};
+ const matches=row=>matchesStockFilters(row,dashboardFilters);
  const stock=currentStock(rows),boxes=stock.boxes.filter(matches),loose=stock.loose.filter(matches);
  main.append(title('Visão geral','Estoque útil e acompanhamento das conferências.',[btn('Atualizar dados',async()=>{try{await refreshRender();toast('Dados atualizados.');}catch(e){toast(e.message,true);}},'secondary')]));
  main.append(stockExports());
@@ -91,10 +92,10 @@ function overview(main){
  if(globalAnalytics.meta.provisional)banner.append(el('small','muted','Base de contagem parcial · sugestão provisória.'));
  banner.append(byType.length?table(['Tipo de vidro','Chapas a repor'],byType.map(r=>[r.label,num(r.needed_sheets,0)])):empty(anyRule?'Nenhum vidro precisa de reposição conforme os parâmetros atuais.':'Parâmetros de reposição ainda não configurados.'));main.append(banner);
  const filters=card('Filtros do estoque');const form=el('form','overview-filters form-grid'),controls={};
- for(const[name,label,category]of [['warehouse','Galpão','warehouse'],['type','Tipo de vidro','type'],['color','Cor de vidro','color'],['thickness_mm','Espessura · mm','thickness']]){const input=field(form,label,name,'select');options(input,catalogValues(category),'Todos');input.value=U.catalogText(dashboardFilters[name]);controls[name]=input;}
+ for(const[name,label,category]of [['warehouse','Galpão','warehouse'],['type','Tipo de vidro','type'],['color','Cor de vidro','color'],['thickness_mm','Espessura · mm','thickness']]){const control=createMultiFilter({name,label,values:catalogValues(category),selected:dashboardFilters[name]});form.append(control.element);controls[name]=control;}
  const from=field(form,'Conferências · de','from','date',dashboardFilters.from),to=field(form,'Conferências · até','to','date',dashboardFilters.to);from.max=nowDate();to.max=nowDate();controls.from=from;controls.to=to;
  const error=el('div','form-error');error.hidden=true;error.setAttribute('role','alert');const apply=el('button','button','Aplicar filtros');apply.type='submit';form.append(error,append(el('div','form-actions'),apply,btn('Limpar filtros',()=>{dashboardFilters={warehouse:'',type:'',color:'',thickness_mm:'',from:'',to:''};render();},'secondary')));
- form.addEventListener('submit',e=>{e.preventDefault();const next=values(controls);if(next.from&&next.to&&next.from>next.to){showError(error,new Error('A data inicial deve ser anterior ou igual à data final.'));return;}dashboardFilters=next;render();});filters.append(form,el('p','muted','As datas filtram a evolução das conferências. Os indicadores de estoque mostram a posição atual.'));main.append(filters);
+ form.addEventListener('submit',e=>{e.preventDefault();const next=Object.fromEntries(Object.entries(controls).map(([name,control])=>[name,typeof control.value==='function'?control.value():control.value]));if(next.from&&next.to&&next.from>next.to){showError(error,new Error('A data inicial deve ser anterior ou igual à data final.'));return;}dashboardFilters=next;render();});filters.append(form,el('p','muted','As datas filtram a evolução das conferências. Os indicadores de estoque mostram a posição atual.'));main.append(filters);
  const grid=el('div','stats-grid overview-stats');append(grid,stat('Chapas úteis',num(k.useful_sheets,0),num(k.useful_m2)+' m² sem avarias'),stat('Área útil em caixa',num(k.sealed_useful_m2)+' m²',num(k.sealed_useful_sheets,0)+' chapas úteis · '+num(boxes.length,0)+' caixa(s)'),stat('Área útil avulsa',num(k.loose_useful_m2)+' m²',num(k.loose_useful_sheets,0)+' chapas úteis avulsas'),stat('Chapas avariadas',num(k.damaged_percent)+'%',num(k.damaged_sheets,0)+' de '+num(k.physical_sheets,0)+' chapas físicas'),stat('Reposição sugerida',hasReorderRules?num(k.replenishment_sheets,0)+' chapas':'Não configurada',hasReorderRules?num(k.replenishment_m2)+' m² · '+num(k.replenishment_count,0)+' vidro(s) · todos os galpões':context.can_manage?'Defina mínimo e alvo em Cadastros':'Mínimo e alvo aguardando definição pela gestão'),stat('Baixa média estimada',Number.isFinite(k.total_average_daily_reduction)?num(k.total_average_daily_reduction)+' chapas':'Sem base','Por local/dia · baixas manuais + redução observada'));main.append(grid);
  const missing=kinds('box').filter(r=>r.data.status==='missing');if(missing.length)main.append(notice(`${missing.length} caixa(s) não localizada(s). Essas quantidades não entram no estoque físico confirmado.`,'warning'));
  if(meta.provisional)main.append(notice(meta.has_active?'Conferência em andamento: os indicadores e a reposição sugerida são provisórios.':completed?'Há locais sem base de contagem completa. Revise as referências antes de usar a reposição sugerida.':'Ainda não há conferência concluída. As chapas avulsas não foram validadas; a reposição sugerida é provisória.','warning'));
@@ -125,30 +126,95 @@ function items(main){
  search.type='search';search.placeholder='Buscar código, nota fiscal, vidro ou galpão';search.setAttribute('aria-label',search.placeholder);
  status.setAttribute('aria-label','Situação da caixa');options(status,[['sealed','Fechadas'],['missing','Não localizadas']],'Todas as situações');
  filters.append(search,status);main.append(filters);
+ const filterGrid=el('div','items-filters form-grid'),controls={};
+ for(const[name,label,category]of [['warehouse','Galpão','warehouse'],['type','Tipo de vidro','type'],['color','Cor de vidro','color'],['thickness_mm','Espessura · mm','thickness']]){
+  const control=createMultiFilter({name,label,values:catalogValues(category)});controls[name]=control;filterGrid.append(control.element);control.element.addEventListener('change',()=>show());
+ }
+ main.append(filterGrid);
+ const selected=new Set();let visible=[],preparing=false;
+ const selection=el('div','items-selection'),count=el('span','items-selection-count');count.setAttribute('role','status');
+ const all=el('input');all.type='checkbox';all.id='select-visible-items';all.setAttribute('aria-label','Selecionar caixas disponíveis visíveis');
+ const selectAll=append(el('label','checkbox-label'),all,el('span','','Selecionar visíveis'));
+ const actionButtons=[];
+ for(const[action,label]of [['stock_unpack','Caixas para avulsas'],['stock_transfer','Transferir selecionadas'],['stock_writeoff','Baixar selecionadas']]){
+  const button=btn(label,async()=>{if(preparing||!selected.size)return;preparing=true;updateSelection();try{await bulkBoxAction(action,[...selected]);}finally{preparing=false;updateSelection();}},'small secondary');actionButtons.push(button);
+ }
+ const clear=btn('Limpar seleção',()=>{selected.clear();updateSelection();},'small secondary');selection.append(selectAll,count,...actionButtons,clear);main.append(selection);
  const result=card('Caixas cadastradas');result.classList.add('available-items');main.append(result);
- const retired=el('details','retired-items');retired.id='retired-items';
- retired.append(el('summary','','Relação de Caixas/Chapas Avulsas baixadas'));
+ const retired=el('details','retired-items');retired.id='retired-items';retired.append(el('summary','','Relação de Caixas/Chapas Avulsas baixadas'));
  const archive=el('div','details-body');retired.append(archive);main.append(retired);
  const archivedStatuses=new Set(['opened','depleted','written_off']);
+ const eligible=b=>b.data.status==='sealed'&&Number(b.data.sheets)>0&&!warehouseLocked(b.data.warehouse);
+ function updateSelection(){
+  const available=new Set(kinds('box').filter(eligible).map(b=>b.id));for(const id of selected)if(!available.has(id))selected.delete(id);
+  const candidates=visible.filter(eligible),selectedVisible=candidates.filter(b=>selected.has(b.id)).length,hidden=selected.size-selectedVisible;
+  count.textContent=num(selected.size,0)+' caixa(s) selecionada(s)'+(hidden?' · '+num(hidden,0)+' fora do filtro':'');
+  all.checked=!!candidates.length&&selectedVisible===candidates.length;all.indeterminate=selectedVisible>0&&selectedVisible<candidates.length;all.disabled=preparing||!candidates.length;
+  for(const checkbox of result.querySelectorAll('input[name=selected_box]')){const b=visible.find(row=>row.id===checkbox.value);checkbox.checked=selected.has(checkbox.value);checkbox.disabled=preparing||!b||!eligible(b);}
+  actionButtons.forEach(button=>button.disabled=preparing||!selected.size);clear.disabled=preparing||!selected.size;
+ }
+ all.addEventListener('change',()=>{
+  const candidates=visible.filter(eligible);if(all.checked){if(new Set([...selected,...candidates.map(b=>b.id)]).size>100){toast('Selecione no máximo 100 caixas por lote. Use os filtros para reduzir a seleção.',true);updateSelection();return;}candidates.forEach(b=>selected.add(b.id));}else candidates.forEach(b=>selected.delete(b.id));updateSelection();
+ });
  function show(){
-  const query=search.value.trim().toLocaleLowerCase('pt-BR');
+  const query=search.value.trim().toLocaleLowerCase('pt-BR'),stockFilters=Object.fromEntries(Object.entries(controls).map(([name,control])=>[name,control.value()]));
   const matches=values=>!query||values.join(' ').toLocaleLowerCase('pt-BR').includes(query);
-  const matchesBox=b=>matches([b.data.code,b.data.invoice,boxName(b),b.data.warehouse]);
-  const boxes=kinds('box').filter(b=>['sealed','missing'].includes(b.data.status)&&(!status.value||b.data.status===status.value)&&matchesBox(b));
+  const matchesBox=b=>matches([b.data.code,b.data.invoice,boxName(b),b.data.warehouse])&&matchesStockFilters(b,stockFilters);
+  visible=kinds('box').filter(b=>['sealed','missing'].includes(b.data.status)&&(!status.value||b.data.status===status.value)&&matchesBox(b));
   result.replaceChildren(el('h2','','Caixas cadastradas'));
-  result.append(boxes.length?table(['Identificação','Vidro','Nota fiscal','Galpão','Chapas','Situação'],boxes.map(b=>[itemLink(b),boxName(b),b.data.invoice,b.data.warehouse,num(b.data.sheets,0),statusBadge(b.data.status)])):empty('Nenhuma caixa encontrada.'));
+  result.append(visible.length?table(['Seleção','Identificação','Vidro','Nota fiscal','Galpão','Chapas','Situação'],visible.map(b=>{
+   const checkbox=el('input');checkbox.type='checkbox';checkbox.name='selected_box';checkbox.value=b.id;checkbox.setAttribute('aria-label','Selecionar caixa '+(b.data.code||b.id));checkbox.disabled=!eligible(b);if(checkbox.disabled)checkbox.title=b.data.status==='missing'?'Confirme a localização desta caixa antes de movimentar.':'Caixa indisponível durante a conferência do local.';
+   checkbox.addEventListener('change',()=>{if(checkbox.disabled||!eligible(b)){checkbox.checked=false;return;}if(checkbox.checked){if(selected.size>=100&&!selected.has(b.id)){toast('Selecione no máximo 100 caixas por lote.',true);checkbox.checked=false;}else selected.add(b.id);}else selected.delete(b.id);updateSelection();});
+   return[append(el('label','checkbox-label item-select-control'),checkbox,el('span','sr-only','Selecionar caixa '+(b.data.code||b.id))),itemLink(b),boxName(b),b.data.invoice,b.data.warehouse,num(b.data.sheets,0),statusBadge(b.data.status)];
+  })):empty('Nenhuma caixa encontrada.'));
   const closedBoxes=kinds('box').filter(b=>archivedStatuses.has(b.data.status)&&matchesBox(b)).sort((a,b)=>String(b.updated_at||b.created_at||'').localeCompare(String(a.updated_at||a.created_at||'')));
-  const looseWriteoffs=kinds('stock_move').filter(row=>row.data.action==='writeoff'&&row.data.source==='loose'&&matches([boxName(row.data),row.data.from_warehouse,row.data.reason,row.created_by_name])).sort((a,b)=>String(b.created_at||'').localeCompare(String(a.created_at||'')));
+  const looseWriteoffs=kinds('stock_move').filter(row=>row.data.action==='writeoff'&&row.data.source==='loose'&&matches([boxName(row.data),row.data.from_warehouse,row.data.reason,row.created_by_name])&&matchesStockFilters({...row.data,warehouse:row.data.from_warehouse},stockFilters)).sort((a,b)=>String(b.created_at||'').localeCompare(String(a.created_at||'')));
   archive.replaceChildren();
-  if(closedBoxes.length){
-   archive.append(el('h3','','Caixas encerradas'),table(['Identificação','Vidro','Nota fiscal','Galpão','Chapas na entrada','Situação'],closedBoxes.map(b=>[itemLink(b),boxName(b),b.data.invoice,b.data.warehouse,num(b.data.received_sheets??b.data.sheets,0),statusBadge(b.data.status==='written_off'?'depleted':b.data.status)])));
-  }
-  if(looseWriteoffs.length){
-   archive.append(el('h3','','Chapas avulsas baixadas'),table(['Data','Vidro','Galpão','Chapas baixadas','Avariadas','Motivo','Responsável'],looseWriteoffs.map(row=>[dateText(row.created_at),boxName(row.data),row.data.from_warehouse,num(row.data.quantity,0),num(row.data.damaged,0),row.data.reason||'—',row.created_by_name||'—'])));
-  }
+  if(closedBoxes.length)archive.append(el('h3','','Caixas encerradas'),table(['Identificação','Vidro','Nota fiscal','Galpão','Chapas na entrada','Situação'],closedBoxes.map(b=>[itemLink(b),boxName(b),b.data.invoice,b.data.warehouse,num(b.data.received_sheets??b.data.sheets,0),statusBadge(b.data.status==='written_off'?'depleted':b.data.status)])));
+  if(looseWriteoffs.length)archive.append(el('h3','','Chapas avulsas baixadas'),table(['Data','Vidro','Galpão','Chapas baixadas','Avariadas','Motivo','Responsável'],looseWriteoffs.map(row=>[dateText(row.created_at),boxName(row.data),row.data.from_warehouse,num(row.data.quantity,0),num(row.data.damaged,0),row.data.reason||'—',row.created_by_name||'—'])));
   if(!closedBoxes.length&&!looseWriteoffs.length)archive.append(empty('Nenhuma caixa encerrada ou baixa de avulsas neste recorte.'));
+  updateSelection();
  }
  search.addEventListener('input',show);status.addEventListener('change',show);show();
+}
+async function bulkBoxAction(action,ids){
+ const owner=context,route=location.hash;if(!owner||currentPage!=='items'||route!=='#items'||$('modal-root').childNodes.length)return;
+ try{
+  const updated=await refresh(owner);if(context!==owner||currentPage!=='items'||location.hash!==route||$('modal-root').childNodes.length)return;if(!updated)throw new Error('Os dados foram atualizados. Confira a seleção e tente novamente.');
+  const boxes=ids.map(id=>kinds('box').find(row=>row.id===id));
+  if(!boxes.length||boxes.length>100||boxes.some(b=>!b||b.data.status!=='sealed'||Number(b.data.sheets)<=0||warehouseLocked(b.data.warehouse)))throw new Error('Há caixas indisponíveis ou em local de conferência. Atualize a seleção antes de continuar.');
+  const destinations=availableEntryWarehouses().filter(name=>!boxes.some(b=>U.catalogKey(b.data.warehouse)===U.catalogKey(name)));
+  if(action==='stock_transfer'&&!destinations.length)throw new Error('Não há local de destino disponível fora das origens selecionadas. Ajuste a seleção.');
+  const transfer=action==='stock_transfer',writeoff=action==='stock_writeoff';
+  const snapshots=boxes.map(b=>({box_id:b.id,updated_at:b.updated_at||b.created_at}));
+  const name=transfer?'Transferir caixas em lote':writeoff?'Baixar caixas em lote':'Caixas para avulsas em lote';
+  const send=sender();
+  openModal(name,body=>{
+   const form=el('form','form-grid bulk-form'),quantity=boxes.reduce((total,b)=>total+Number(b.data.sheets),0),damaged=boxes.reduce((total,b)=>total+Number(b.data.damaged||0),0);
+   form.append(el('p','bulk-summary',`${num(boxes.length,0)} caixa(s) · ${num(quantity,0)} chapas · ${num(damaged,0)} avariadas incluídas.`));
+   form.append(table(['Identificação','Vidro','Origem','Chapas','Avariadas'],boxes.map(b=>[itemLink(b),boxName(b),b.data.warehouse,num(b.data.sheets,0),num(b.data.damaged||0,0)])));
+   form.append(notice(writeoff?'A baixa retira integralmente as chapas destas caixas do estoque.':transfer?'Todas as caixas serão movimentadas inteiras para o destino selecionado.':'Todas as caixas serão abertas. As chapas e avarias passam para avulsas nos respectivos locais.'));
+   let to;if(transfer){to=field(form,'Local de destino','to_warehouse','select','',true);options(to,destinations);}
+   const reason=field(form,'Motivo / observação do lote','reason','textarea','',true);reason.minLength=3;reason.maxLength=2000;
+   const consent=el('input');consent.type='checkbox';consent.name='confirm_batch';consent.required=true;
+   form.append(append(el('label','checkbox-label full-width'),consent,el('span','',writeoff?'Confirmo a baixa integral das chapas das caixas listadas.':'Confirmo a operação em todas as caixas listadas.')));
+   const errors=el('div','form-error');errors.hidden=true;errors.setAttribute('role','alert');
+   const submit=el('button','button','Confirmar lote');submit.type='submit';
+   const cancel=btn('Cancelar',closeModal,'secondary');form.append(errors,append(el('div','form-actions'),cancel,submit));body.append(form);
+   form.addEventListener('submit',async event=>{
+    event.preventDefault();if(submit.disabled||context!==owner)return;errors.hidden=true;
+    const text=reason.value.trim();if(text.length<3||text.length>2000||!consent.checked){showError(errors,new Error('Informe um motivo com pelo menos três caracteres e confirme o lote.'));return;}
+    if(transfer&&(!destinations.includes(to.value)||warehouseLocked(to.value))){showError(errors,new Error('Selecione um local de destino disponível.'));return;}
+    submit.disabled=true;cancel.disabled=true;
+    try{
+     const payload={action,items:snapshots,reason:text,...(transfer?{to_warehouse:to.value}:{})};
+     await send('stock_batch',payload);if(context!==owner)return;
+     const refreshed=await refresh(owner);if(context!==owner)return;
+     if(body.isConnected)closeModal();if(refreshed)render();toast('Lote concluído: '+num(boxes.length,0)+' caixa(s).'+(refreshed?'':' Atualize os dados para conferir o saldo.'));
+    }catch(error){if(context===owner&&body.isConnected)showError(errors,error);}finally{submit.disabled=false;cancel.disabled=false;}
+   });
+  });
+ }catch(error){if(context===owner&&location.hash===route&&!$('modal-root').childNodes.length){toast(error.message,true);render();}}
 }
 const statusLabel=s=>({sealed:'Fechada',opened:'Aberta',missing:'Não localizada',depleted:'Sem saldo',active:'Em andamento',closed:'Concluído'})[s]||s;
 function statusBadge(s){return el('span','badge '+(s==='sealed'?'success':s==='missing'?'warning':''),statusLabel(s));}

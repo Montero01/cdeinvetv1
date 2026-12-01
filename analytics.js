@@ -15,13 +15,27 @@ export function validateRule(raw){
  if(s.enabled!==undefined&&typeof s.enabled!=='boolean')throw new Error('Informe se a regra está ativa ou inativa.');
  return{...dims(spec),minimum_sheets,target_sheets,enabled:s.enabled??true};
 }
-function matches(s,filters,{warehouse=true}={}){
- for(const key of ['type','color'])if(filters[key]!==undefined&&filters[key]!==''&&normalized(s[key])!==normalized(filters[key]))return false;
- const thickness=filters.thickness_mm??filters.thickness;
- if(thickness!==undefined&&thickness!==''&&Number(s.thickness_mm)!==Number(String(thickness).replace(',','.')))return false;
- if(warehouse&&filters.warehouse!==undefined&&filters.warehouse!==''&&normalized(s.warehouse)!==normalized(filters.warehouse))return false;
+/** Empty selections mean all; retain scalar callers and canonical display labels. */
+export function filterValues(value){
+ const values=Array.isArray(value)?value:[value],seen=new Set(),result=[];
+ for(const raw of values){
+  if(typeof raw!=='string'&&typeof raw!=='number')continue;
+  const label=catalogText(raw),key=normalized(label);
+  if(label&&!seen.has(key)){seen.add(key);result.push(label);}
+ }
+ return result;
+}
+function matchesValue(value,selection,normalize=normalized){const choices=filterValues(selection);return !choices.length||choices.some(choice=>normalize(value)===normalize(choice));}
+/** OR within one field, AND across fields; matching never duplicates physical rows. */
+export function matchesStockFilters(raw,filters={},{warehouse=true}={}){
+ const s=data(raw);
+ for(const key of ['type','color'])if(!matchesValue(s[key],filters[key]))return false;
+ const thickness=filters.thickness_mm??filters.thickness,asNumber=value=>Number(String(value).replace(',','.'));
+ if(!matchesValue(s.thickness_mm,thickness,asNumber))return false;
+ if(warehouse&&!matchesValue(s.warehouse,filters.warehouse))return false;
  return true;
 }
+const matches=matchesStockFilters;
 function stockMoves(rows){const seen=new Set();return rows.filter(row=>{if(row.kind!=='stock_move')return false;if(!row.id)return true;if(seen.has(row.id))return false;seen.add(row.id);return true;});}
 function closedSort(a,b){return String(b.work_date??'').localeCompare(String(a.work_date??''))||String(b.data?.closed_at??b.updated_at??b.created_at??'').localeCompare(String(a.data?.closed_at??a.updated_at??a.created_at??''))||String(b.id??'').localeCompare(String(a.id??''));}
 function latestClosed(rows){return rows.filter(r=>r.kind==='inventory'&&r.data?.status==='closed').sort(closedSort);}
@@ -77,7 +91,7 @@ function aggregateStock(items){
  return [...groups.values()].map(g=>{for(const k of ['physical_m2','damaged_m2','useful_m2','sealed_useful_m2','loose_useful_m2'])g[k]=round(g[k]);return g;});
 }
 function historicalPoint(inv,filters,warehouse=null){
- const summary=inv.data.summary||{},scoped=warehouse?{...filters,warehouse}:filters,hasFilters=['warehouse','type','color','thickness_mm','thickness'].some(k=>scoped[k]!==undefined&&scoped[k]!=='');
+ const summary=inv.data.summary||{},scoped=warehouse?{...filters,warehouse}:filters,hasFilters=['warehouse','type','color','thickness_mm','thickness'].some(k=>filterValues(scoped[k]).length>0);
  if(Array.isArray(summary.groups)){
   const groups=summary.groups.filter(s=>matches(s,scoped));
   let useful=0,physical=0,usefulSheets=0,physicalSheets=0;for(const s of groups){const q=numeric(s.sheets??s.total_sheets),damaged=numeric(s.damaged??s.damaged_sheets);physical+=s.m2!==undefined?numeric(s.m2):q*sheetArea(s);useful+=(q-damaged)*sheetArea(s);usefulSheets+=q-damaged;physicalSheets+=q;}
@@ -98,7 +112,7 @@ function elapsedDays(previous,current){const a=Date.parse(previous+'T00:00:00Z')
 function intervalAnalysis(rows,closed,filters){
  const byWarehouse=new Map(),points=[],excluded=[];
  for(const inv of [...closed].reverse())for(const warehouse of inventoryWarehouses(inv,rows)){
-  if(filters.warehouse&&normalized(filters.warehouse)!==normalized(warehouse))continue;
+  if(!matchesValue(warehouse,filters.warehouse))continue;
   const key=normalized(warehouse);if(!byWarehouse.has(key))byWarehouse.set(key,[]);byWarehouse.get(key).push({inv,warehouse});
  }
  for(const entries of byWarehouse.values())for(let i=1;i<entries.length;i++){
@@ -135,7 +149,7 @@ function intervalAnalysis(rows,closed,filters){
 export function buildAnalytics(rows,filters={}){
  if(!Array.isArray(rows))throw new Error('Registros do inventário inválidos.');
  const closed=latestClosed(rows),last=closed[0]??null,has_active=rows.some(r=>r.kind==='inventory'&&r.data?.status==='active');
- const current=currentPhysicalRows(rows),selectedReferences=current.references.filter(r=>!filters.warehouse||normalized(r.warehouse)===normalized(filters.warehouse));
+ const current=currentPhysicalRows(rows),selectedReferences=current.references.filter(r=>matchesValue(r.warehouse,filters.warehouse));
  const provisional=has_active||!last||selectedReferences.some(r=>!r.has_reference)||current.issues.length>0;
  const replenishmentProvisional=has_active||!last||current.references.some(r=>!r.has_reference)||current.issues.length>0;
  const physical=current.items,groups=aggregateStock(physical.filter(s=>matches(s,filters))),global=aggregateStock(physical.filter(s=>matches(s,filters,{warehouse:false})));
@@ -156,9 +170,9 @@ export function buildAnalytics(rows,filters={}){
  for(const k of ['useful_m2','sealed_useful_m2','loose_useful_m2','damaged_m2','physical_m2','replenishment_m2'])kpis[k]=round(kpis[k]);
  const evolution=[];for(const inv of [...closed].reverse()){
   if(filters.from&&inv.work_date<filters.from||filters.to&&inv.work_date>filters.to)continue;
-  const scope=inventoryWarehouses(inv,rows).filter(w=>!filters.warehouse||normalized(w)===normalized(filters.warehouse));
+  const scope=inventoryWarehouses(inv,rows).filter(w=>matchesValue(w,filters.warehouse));
   if(scope.length)for(const warehouse of scope)evolution.push(historicalPoint(inv,filters,warehouse));
-  else if(!filters.warehouse&&!inventoryWarehouses(inv,rows).length)evolution.push({...historicalPoint(inv,filters),scope_unknown:true});
+  else if(!filterValues(filters.warehouse).length&&!inventoryWarehouses(inv,rows).length)evolution.push({...historicalPoint(inv,filters),scope_unknown:true});
  }
  const variation=intervalAnalysis(rows,closed,filters);kpis.apparent_average_daily_reduction=variation.average;kpis.manual_average_daily_writeoff=variation.manualAverage;kpis.total_average_daily_reduction=variation.totalAverage;
  return{kpis,meta:{provisional,incomplete:provisional,has_active,last_closed_date:last?.work_date??null,last_closed_id:last?.id??null,history_incomplete:evolution.some(p=>!p.available||!p.available_sheets),history_m2_incomplete:evolution.some(p=>!p.available),history_quantity_incomplete:evolution.some(p=>!p.available_sheets),replenishment_scope:'all_warehouses',replenishment_provisional:replenishmentProvisional,stock_reference:'sealed_now_and_last_closed_loose_per_warehouse',warehouse_references:selectedReferences,variation_days:variation.totalDays,variation_comparable_intervals:variation.points.length,variation_excluded_intervals:variation.excluded,stock_issues:current.issues,variation_apparent_reduction:variation.reductions,variation_confirmed_manual:variation.manual,variation_total_estimated:variation.totalReduction,variation_average_unit:'chapas/local/dia',variation_formula:'sum(confirmed_manual_sheets+apparent_reduction)/sum(elapsed_calendar_days_per_warehouse)',daily_reduction_by_warehouse:variation.rates,evolution_scope:'per_warehouse'},groups,replenishment,charts:{by_color:[...byColor.values()].map(x=>({...x,value:round(x.value)})).sort((a,b)=>b.value-a.value),by_thickness:[...byThickness.values()].map(x=>({...x,value:round(x.value)})).sort((a,b)=>Number(a.label.split(' ')[0])-Number(b.label.split(' ')[0])),variation:variation.points,replenishment_by_type:[...replenishmentByType.values()].map(x=>({...x,needed_m2:round(x.needed_m2)})).sort((a,b)=>b.value-a.value||String(a.label).localeCompare(String(b.label),'pt-BR')),by_type:[...byType.values()].map(x=>({...x,value:round(x.value)})).sort((a,b)=>b.value-a.value),by_warehouse:[...byWarehouse.values()].map(x=>({...x,sealed_m2:round(x.sealed_m2),loose_m2:round(x.loose_m2)})).sort((a,b)=>String(a.label).localeCompare(String(b.label),'pt-BR')),condition:[{label:'Chapas úteis',value:kpis.useful_sheets},{label:'Chapas avariadas',value:kpis.damaged_sheets}],evolution}};

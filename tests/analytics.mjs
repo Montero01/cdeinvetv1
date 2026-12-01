@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import{buildAnalytics,validateRule,currentStock,currentPhysicalRows,stockItemRows,stockSummaryRows}from'../analytics.js';
+import{buildAnalytics,validateRule,currentStock,currentPhysicalRows,stockItemRows,stockSummaryRows,filterValues,matchesStockFilters}from'../analytics.js';
 const s={type:'Comum',color:'Incolor',thickness_mm:6,width_mm:1000,height_mm:2000,warehouse:'Galpão 1'};
 const box=(id,status,sheets=10,damaged=2,extra={})=>({id,kind:'box',data:{...s,status,sheets,damaged,...extra}});
 const loose=(id,parent,quantity=5,damaged=1,extra={})=>({id,kind:'loose',parent_id:parent,data:{...s,quantity,damaged,...extra}});
@@ -139,3 +139,51 @@ assert.equal(individual.slice(1).reduce((n,r)=>n+r[12],0),7);assert.equal(indivi
 const summarized=stockSummaryRows(unpackFlow);assert.equal(summarized.slice(1).reduce((n,r)=>n+r[9],0),1);assert.equal(summarized.slice(1).reduce((n,r)=>n+r[12],0),7);assert.equal(summarized.slice(1).reduce((n,r)=>n+r[13],0),1);assert.equal(summarized.slice(1).reduce((n,r)=>n+r[14],0),14);
 assert.equal(stockItemRows([]).length,1);assert.equal(stockSummaryRows([]).length,1);
 console.log('PASS: abertura manual neutra, evento único, absorção por galpão e exportações físicas com códigos completos.');
+
+// Multi-value comparisons: OR inside each selector, AND across different selectors.
+assert.deepEqual(filterValues(undefined),[]);assert.deepEqual(filterValues(''),[]);assert.deepEqual(filterValues([]),[]);
+assert.deepEqual(filterValues(['',' Galpão\u00a0 1 ',null,'GALPÃO 1','Galpão 2']),[G1,G2]);
+assert.deepEqual(filterValues(6),['6']);assert.deepEqual(filterValues(['Fume\u0302','Fumê']),['Fumê']);
+assert.equal(matchesStockFilters(s,{warehouse:[G2,G1],type:['Laminado',' COMUM '],color:['Verde','Incolor'],thickness_mm:['08,0','06.0']}),true);
+assert.equal(matchesStockFilters({data:s},{warehouse:[],type:[],color:[],thickness_mm:[]}),true,'empty arrays retain the full stock');
+assert.equal(matchesStockFilters(s,{warehouse:[G1],color:['Verde']}),false,'different selector fields combine with AND');
+assert.equal(matchesStockFilters(s,{thickness:['6,0','8']}),true,'legacy thickness alias also accepts multiple numbers');
+assert.equal(matchesStockFilters(s,{color:['Fume','Fumê']}),false,'colors are not fuzzy matched');
+assert.equal(matchesStockFilters(s,{warehouse:[G2],type:['Comum']},{warehouse:false}),true,'global SKU rules intentionally ignore local selection');
+const multiRows=[
+ box('multi-1','sealed',10,2),
+ box('multi-2','sealed',5,1,{type:'Laminado',color:'Verde',thickness_mm:8,warehouse:G2}),
+ box('multi-3','sealed',4,0,{type:'Espelho',color:'Cinza',thickness_mm:10,warehouse:G3}),
+ box('multi-4','sealed',6,0,{type:'Comum',color:'Verde',thickness_mm:8,warehouse:G2}),
+ box('multi-5','sealed',9,1,{warehouse:G3}),
+ rule('multi-rule',20,30)
+];
+const multiSelection={warehouse:[G1,G2,' GALPÃO 1 '],type:['Comum','Laminado','COMUM'],color:['Incolor','Verde'],thickness_mm:['6','8,0','06']};
+const multiBefore=JSON.stringify(multiRows),multiFiltersBefore=JSON.stringify(multiSelection),multiBI=buildAnalytics(multiRows,multiSelection);
+assert.equal(multiBI.kpis.physical_sheets,21);assert.equal(multiBI.kpis.useful_sheets,18);assert.equal(multiBI.kpis.damaged_sheets,3);assert.equal(multiBI.kpis.physical_m2,42);
+assert.deepEqual(multiBI.charts.by_warehouse.map(x=>[x.label,x.sealed_sheets]),[[G1,8],[G2,10]]);
+assert.deepEqual(multiBI.charts.by_thickness.map(x=>[x.label,x.useful_sheets]),[['6 mm',8],['8 mm',10]]);
+assert.deepEqual(multiBI.meta.warehouse_references.map(x=>x.warehouse),[G1,G2]);
+assert.equal(multiBI.replenishment.length,1);assert.equal(multiBI.replenishment[0].useful_sheets,16,'global rule includes the same SKU held at unselected G3');assert.equal(multiBI.replenishment[0].needed_sheets,14,'duplicate selected labels do not multiply thresholds or stock');
+assert.equal(buildAnalytics(multiRows,{warehouse:[G1,G2],type:['Comum','Laminado'],color:['Verde'],thickness_mm:[8]}).kpis.physical_sheets,11,'selector intersection excludes Incolor even when Comum is selected');
+assert.equal(buildAnalytics(multiRows,{warehouse:[],type:[],color:[],thickness_mm:[]}).kpis.physical_sheets,34);
+assert.equal(buildAnalytics(multiRows,{warehouse:['Not a warehouse'],type:['Comum']}).kpis.physical_sheets,0);
+assert.equal(JSON.stringify(multiRows),multiBefore);assert.equal(JSON.stringify(multiSelection),multiFiltersBefore,'selectors and physical rows remain immutable');
+
+// All selected local histories remain independent in evolution and variation.
+const multiHistory=[
+ scopedInv('multi-start','2026-11-20',[G1,G2,G3],[sg(G1,10),sg(G2,20,0,{type:'Laminado',color:'Verde',thickness_mm:8}),sg(G3,100)]),
+ scopedInv('multi-end','2026-11-22',[G1,G2,G3],[sg(G1,8),sg(G2,14,0,{type:'Laminado',color:'Verde',thickness_mm:8}),sg(G3,50)])
+];
+const multiHistoryBI=buildAnalytics(multiHistory,multiSelection);
+assert.deepEqual(multiHistoryBI.charts.evolution.map(p=>[p.date,p.warehouse,p.physical_sheets]),[['2026-11-20',G1,10],['2026-11-20',G2,20],['2026-11-22',G1,8],['2026-11-22',G2,14]]);
+assert.deepEqual(multiHistoryBI.charts.variation.map(p=>[p.warehouse,p.delta_sheets]),[[G1,-2],[G2,-6]]);
+assert.equal(multiHistoryBI.meta.variation_days,4);assert.equal(multiHistoryBI.kpis.apparent_average_daily_reduction,2,'average pools the actual selected local-days, not the count of selected labels');
+assert.deepEqual(multiHistoryBI.meta.daily_reduction_by_warehouse.map(p=>p.warehouse),[G1,G2]);
+assert.equal(buildAnalytics(multiHistory,{warehouse:[G2],type:['Comum','Laminado'],thickness_mm:[8]}).charts.variation[0].apparent_reduction,6);
+assert.equal(buildAnalytics(multiHistory,{warehouse:[G1,G2],from:'2026-11-21',to:'2026-11-22'}).charts.evolution.length,2);
+const legacyMultiHistory=[{id:'multi-legacy',kind:'inventory',work_date:'2026-11-01',data:{status:'closed',summary:{useful_m2:50,total_m2:60,total_sheets:30,damaged_sheets:5}}}];
+const legacyEmptyFilters=buildAnalytics(legacyMultiHistory,{warehouse:[],type:[],color:[],thickness_mm:[]});assert.equal(legacyEmptyFilters.charts.evolution[0].useful_m2,50);assert.equal(legacyEmptyFilters.charts.evolution[0].useful_sheets,25,'empty multi-select is not an active historical filter');
+assert.equal(buildAnalytics(legacyMultiHistory,{warehouse:[G1,G2]}).charts.evolution.length,0,'history without local detail cannot be invented for selected locations');
+assert.equal(buildAnalytics(legacyMultiHistory,{type:['Comum','Laminado']}).charts.evolution[0].useful_sheets,null,'aggregate-only history cannot be apportioned across selected types');
+console.log('PASS: multifiltros OR por campo/AND entre campos, escalares compatíveis, filtros vazios, espessuras numéricas, reposição global, totais sem duplicidade, referências/evolução/dispersão e médias por locais selecionados.');
