@@ -131,6 +131,10 @@ As exportações consultam o estoque atual de todos os locais autorizados antes 
 
 Os códigos aparecem compactos nas listas e seletores, por exemplo **CDE-088D53…**, com fonte menor. O código completo permanece no título do elemento e no campo expansível **Código completo** da página do item. IDs, links, pesquisas, QR, código de barras e CSV continuam utilizando o identificador integral.
 
+Em **Itens**, caixas abertas e caixas sem saldo ficam no bloco **Relação de Caixas/Chapas Avulsas baixadas**, recolhido por padrão, com os sinais +/− do padrão visual existente. O mesmo bloco reúne baixas manuais de chapas avulsas, com data, quantidade, avarias, motivo e responsável. A busca também consulta esse histórico; expandir o bloco permite consultar os resultados sem recolocar os registros na lista principal. Caixas não localizadas continuam no acompanhamento principal para conferência.
+
+Nas caixas encerradas, **Chapas na entrada** é uma quantidade histórica, sem somá-la novamente ao saldo disponível. Transferências, reagrupamentos e contagens avulsas antigas não são classificados como baixas. Essa organização é apenas visual: preserva os registros, os saldos, as permissões e a rotina de validação do inventário.
+
 `sql/box-to-loose.sql` registra a implantação da abertura manual. `tests/box-to-loose.sql` verifica operador, conservação de saldo/avarias, autoria, auditoria, reenvio, reagrupar/transferir/baixar, contagens por local e bloqueio durante conferência, em uma transação com rollback. Os testes de BI e DOM verificam as exportações e a abreviação somente visual dos códigos.
 
 ## Dispersão e médias entre contagens
