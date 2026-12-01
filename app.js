@@ -243,7 +243,8 @@ function viewPhoto(box){
 }
 function itemLabel(b){
  const d=b.data,label=el('article','label-panel');
- label.append(append(el('header','label-heading'),el('h3','','CDE · INVENTÁRIO'),el('p','',`${U.catalogText(d.type)} · ${U.catalogText(d.color)} · ${num(d.thickness_mm)} mm`)));
+ const heading=append(el('header','label-heading'),append(el('div','label-heading-text'),el('h3','','CDE · INVENTÁRIO'),el('p','',`${U.catalogText(d.type)} · ${U.catalogText(d.color)} · ${num(d.thickness_mm)} mm`)));
+ const logo=el('img','label-brand-logo');logo.alt='CDE · Blindex';logo.src=new URL('assets/logo.png',location.href).href;heading.append(logo);label.append(heading);
  const qr=el('div','label-qr qr-code');
  const meta=append(el('div','label-meta'),el('p','','NF '+d.invoice),el('p','',`${num(d.width_mm,0)} × ${num(d.height_mm,0)} mm`),el('p','',d.warehouse),el('p','',`${num(d.sheets,0)} chapas · ${num(d.damaged||0,0)} avarias`),el('p','label-entry-date','Entrada: '+formatEntryDate(b.created_at)));
  label.append(append(el('div','label-main'),qr,meta));
@@ -257,7 +258,7 @@ function printLabel(b){
  const label=source.cloneNode(true),canvas=source.querySelector('canvas'),sourceImage=source.querySelector('.label-qr img');
  if(canvas||sourceImage){const img=win.document.createElement('img');img.src=canvas?canvas.toDataURL():sourceImage.src;img.alt='QR Code '+b.data.code;label.querySelector('.label-qr').replaceChildren(img);}
  win.document.body.append(label);
- const css=win.document.createElement('link');css.rel='stylesheet';css.href=new URL('style.css?v=20261127-avulsas-export',location.href).href;
+ const css=win.document.createElement('link');css.rel='stylesheet';css.href=new URL('style.css?v=20261201-regras-logo',location.href).href;
  css.onload=async()=>{const images=[...label.querySelectorAll('img')];await Promise.all(images.map(img=>img.complete?Promise.resolve():new Promise(resolve=>{img.onload=resolve;img.onerror=resolve;})));if(!win.closed){win.focus();win.print();}};
  css.onerror=()=>{toast('Não foi possível carregar o formato de impressão. Atualize a página e tente novamente.',true);};win.document.head.append(css);
 }
@@ -334,7 +335,7 @@ function reorderCatalog(main){
  const section=card('Parâmetros de reposição');section.classList.add('replenishment-table');section.append(el('p','muted','Defina o ponto mínimo e o estoque alvo em chapas úteis para cada vidro. A regra vale para todos os galpões.'));
  if(context.can_manage)section.append(btn('Nova regra de reposição',()=>reorderEditor(), 'small'));
  const rules=kinds('reorder_rule').slice().sort((a,b)=>boxName(a).localeCompare(boxName(b),'pt-BR'));
- section.append(rules.length?table(['Vidro','Mínimo · chapas','Alvo · chapas','Situação',...(context.can_manage?['Ações']:[])],rules.map(row=>{const d=row.data,cells=[boxName(d),num(d.minimum_sheets,0),num(d.target_sheets,0),el('span','badge '+(d.enabled?'success':''),d.enabled?'Ativa':'Inativa')];if(context.can_manage)cells.push(append(el('div','toolbar'),btn('Editar',()=>reorderEditor(row),'small secondary'),btn(d.enabled?'Desativar':'Ativar',()=>toggleRule(row),'small secondary')));return cells;})):empty('Nenhum parâmetro de reposição cadastrado.'));main.append(section);
+ section.append(rules.length?table(['Vidro','Mínimo · chapas','Alvo · chapas','Situação',...(context.can_manage?['Ações']:[])],rules.map(row=>{const d=row.data,cells=[boxName(d),num(d.minimum_sheets,0),num(d.target_sheets,0),el('span','badge '+(d.enabled?'success':''),d.enabled?'Ativa':'Inativa')];if(context.can_manage)cells.push(append(el('div','toolbar'),btn('Editar',()=>reorderEditor(row),'small secondary'),btn(d.enabled?'Desativar':'Ativar',()=>toggleRule(row),'small secondary'),btn('× Excluir',()=>deleteRule(row),'danger small')));return cells;})):empty('Nenhum parâmetro de reposição cadastrado.'));main.append(section);
 }
 function reorderEditor(row){
  if(!context.can_manage)return;
@@ -350,6 +351,30 @@ function toggleRule(row){
  if(!context.can_manage)return;const next=row.data.enabled===false;const send=sender();
  openModal(next?'Ativar regra de reposição':'Desativar regra de reposição',body=>{body.append(el('p','',boxName(row)),notice(next?'Esta regra voltará a participar da sugestão de reposição.':'Esta regra deixará de participar da sugestão de reposição. O estoque e o histórico serão preservados.'));const errors=el('div');errors.hidden=true;errors.setAttribute('role','alert');const save=btn(next?'Ativar regra':'Desativar regra',async()=>{if(save.disabled)return;save.disabled=true;try{const payload={id:row.id,...validateRule({...row.data,enabled:next})};await send('reorder_rule_save',payload);await refresh();closeModal();render();toast(next?'Regra ativada.':'Regra desativada.');}catch(e){showError(errors,e);}finally{save.disabled=false;}});body.append(errors,append(el('div','form-actions'),btn('Cancelar',closeModal,'secondary'),save));});
 }
+function deleteRule(row){
+ const owner=context;if(!owner?.can_manage)return;const send=sender();
+ openModal('Excluir regra de reposição',body=>{
+  const form=el('form','form-grid');
+  form.append(el('p','full-width',boxName(row)),el('p','muted full-width',`Mínimo: ${num(row.data.minimum_sheets,0)} chapas · Alvo: ${num(row.data.target_sheets,0)} chapas.`),notice('Esta regra será removida dos parâmetros de reposição. O estoque e o histórico de alterações serão preservados.'));
+  const reason=field(form,'Motivo da exclusão','reason','textarea','',true);reason.minLength=3;reason.maxLength=2000;
+  const consent=el('input');consent.type='checkbox';consent.name='confirm_delete_rule';consent.required=true;
+  form.append(append(el('label','checkbox-label full-width'),consent,el('span','','Confirmo a exclusão desta regra de reposição.')));
+  const errors=el('div','form-error');errors.hidden=true;errors.setAttribute('role','alert');
+  const cancel=btn('Cancelar',closeModal,'secondary'),submit=el('button','button danger small','× Excluir regra');submit.type='submit';
+  form.append(errors,append(el('div','form-actions'),cancel,submit));body.append(form);
+  form.addEventListener('submit',async event=>{
+   event.preventDefault();if(submit.disabled||context!==owner)return;errors.hidden=true;
+   const text=reason.value.trim();if(text.length<3||text.length>2000||!consent.checked){showError(errors,new Error('Informe um motivo com pelo menos três caracteres e confirme a exclusão.'));return;}
+   submit.disabled=true;cancel.disabled=true;
+   try{
+    await send('reorder_rule_delete',{id:row.id,updated_at:row.updated_at||row.created_at,reason:text});if(context!==owner)return;
+    const updated=await refresh(owner);if(context!==owner)return;
+    if(body.isConnected)closeModal();if(updated)render();toast('Regra de reposição excluída.'+(updated?'':' Atualize os dados para conferir a lista.'));
+   }catch(error){if(context===owner&&body.isConnected)showError(errors,error);}finally{submit.disabled=false;cancel.disabled=false;}
+  });
+ });
+}
+
 function startInventory(){
  if(active()){navigate('daily');return;}if(!catalogValues('warehouse').length){toast('Cadastre pelo menos um local antes de iniciar.',true);navigate('catalog');return;}
  modalForm('Iniciar inventário diário',form=>{

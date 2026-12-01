@@ -151,7 +151,7 @@ create function invd_private.command(p_action text,p_request_id uuid,p_payload j
 declare actor public.profiles;session public.inventarydaily_table;box public.inventarydaily_table;prev public.inventarydaily_table;row_id uuid;sid uuid;out jsonb;v jsonb;x jsonb;ids jsonb:='[]';d date;cat text;val text;n integer;qty numeric;existing_id uuid;canonical text;source_kind text;balance jsonb;available_q bigint;available_d bigint;move_q bigint;move_d bigint;from_loc text;to_loc text;new_box_id uuid;event_time timestamptz;batch_action text;batch_results jsonb;batch_quantity bigint;batch_damaged bigint;batch_box_ids jsonb;
 begin
 if not invd_private.allowed() then raise exception 'Seu perfil não tem acesso ao inventário.' using errcode='42501';end if;
-if p_action in('inventory_delete','box_delete','reorder_rule_save') and not invd_private.manager() then raise exception 'Somente gerência, diretoria e master podem excluir ou gerenciar parâmetros de reposição.' using errcode='42501';end if;
+if p_action in('inventory_delete','box_delete','reorder_rule_save','reorder_rule_delete') and not invd_private.manager() then raise exception 'Somente gerência, diretoria e master podem excluir ou gerenciar parâmetros de reposição.' using errcode='42501';end if;
 if p_request_id is null or p_payload is null or jsonb_typeof(p_payload)<>'object' or octet_length(p_payload::text)>1000000 then raise exception 'Requisição inválida ou muito grande.';end if;
 select * into actor from public.profiles where id=auth.uid();
 perform pg_advisory_xact_lock(763126,1);
@@ -276,6 +276,16 @@ else
  update public.inventarydaily_table set data=v,updated_at=now()where id=row_id;
  out:=jsonb_build_object('id',row_id,'previous',to_jsonb(prev));
 end if;
+elsif p_action='reorder_rule_delete'then
+if length(trim(coalesce(p_payload->>'reason','')))not between 3 and 2000 then raise exception 'Informe o motivo da exclusão (de 3 a 2000 caracteres).';end if;
+if coalesce(jsonb_typeof(p_payload->'id'),'null')<>'string' or coalesce(jsonb_typeof(p_payload->'updated_at'),'null')<>'string' or nullif(trim(p_payload->>'updated_at'),'')is null then raise exception 'Atualize as regras e selecione novamente a regra que deseja excluir.';end if;
+begin existing_id:=(p_payload->>'id')::uuid;event_time:=(p_payload->>'updated_at')::timestamptz;exception when others then raise exception 'Identificação ou versão da regra inválida. Atualize os dados.';end;
+if existing_id is null or event_time is null or not isfinite(event_time)then raise exception 'Identificação ou versão da regra inválida. Atualize os dados.';end if;
+select *into prev from public.inventarydaily_table where id=existing_id and kind='reorder_rule'for update;
+if prev.id is null then raise exception 'Regra não encontrada. Atualize os dados antes de tentar novamente.';end if;
+if prev.updated_at is distinct from event_time then raise exception 'Esta regra foi alterada desde a seleção. Atualize os dados e confira a regra antes de excluí-la.';end if;
+delete from public.inventarydaily_table where id=prev.id and kind='reorder_rule';
+out:=jsonb_build_object('id',prev.id,'deleted',true,'previous',to_jsonb(prev));
 elsif p_action in('inventory_delete','box_delete') then
 if length(trim(coalesce(p_payload->>'reason',''))) not between 3 and 2000 then raise exception 'Informe o motivo da exclusão (de 3 a 2000 caracteres).';end if;
 select * into prev from public.inventarydaily_table where id=(p_payload->>'id')::uuid and kind=case when p_action='inventory_delete' then 'inventory' else 'box' end for update;

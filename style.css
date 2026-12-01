@@ -322,7 +322,9 @@ body.modal-open { overflow: hidden; }
   line-height: 1.2;
   break-inside: avoid;
 }
-.label-panel .label-heading { min-width: 0; min-height: 0; overflow: hidden; }
+.label-panel .label-heading { display: grid; grid-template-columns: minmax(0, 1fr) 22mm; align-items: start; gap: 2mm; min-width: 0; min-height: 0; overflow: hidden; }
+.label-panel .label-heading-text { min-width: 0; min-height: 0; overflow: hidden; }
+.label-panel .label-brand-logo { display: block; justify-self: end; width: 22mm; height: 7.6mm; max-width: 22mm; max-height: 7.6mm; object-fit: contain; object-position: right top; }
 .label-panel .label-heading h3 { margin: 0 0 .5mm; font-size: 9pt; line-height: 1.1; color: #111; }
 .label-panel .label-heading p { margin: 0; font-size: 8.5pt; line-height: 1.05; color: #111; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .label-panel .label-main { display: grid; grid-template-columns: 28mm minmax(0, 1fr); align-items: start; gap: 3mm; min-width: 0; min-height: 0; overflow: hidden; }
