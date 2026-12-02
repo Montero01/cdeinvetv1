@@ -6,7 +6,7 @@ perform set_config('qa.vitor',v::text,true);perform set_config('qa.manager',m::t
 end$$;
 set local role authenticated;
 do $$
-declare a uuid;b uuid;c uuid;i uuid;j uuid;packed uuid;move_id uuid;r jsonb;p jsonb;req uuid:=gen_random_uuid();day date:=(now()at time zone'America/Manaus')::date-2;code text:='QA-REP-'||substr(replace(gen_random_uuid()::text,'-',''),1,12);msg text;
+declare a uuid;b uuid;c uuid;i uuid;j uuid;active_receipt uuid;packed uuid;move_id uuid;r jsonb;p jsonb;req uuid:=gen_random_uuid();day date:=(now()at time zone'America/Manaus')::date-2;code text:='QA-REP-'||substr(replace(gen_random_uuid()::text,'-',''),1,12);msg text;
 begin
 perform set_config('request.jwt.claim.sub',current_setting('qa.vitor'),true);
 perform public.invd_command('catalog_add',gen_random_uuid(),'{"category":"warehouse","value":"QA-LOCAL-A"}');perform public.invd_command('catalog_add',gen_random_uuid(),'{"category":"warehouse","value":"QA-LOCAL-B"}');perform public.invd_command('catalog_add',gen_random_uuid(),'{"category":"warehouse","value":"QA-LOCAL-C"}');
@@ -15,14 +15,16 @@ r:=public.invd_command('box_create',gen_random_uuid(),jsonb_build_object('items'
 begin perform public.invd_command('inventory_start',gen_random_uuid(),jsonb_build_object('date',day));raise exception 'Iniciou sem local';exception when raise_exception then if sqlerrm='Iniciou sem local'then raise;end if;end;
 r:=public.invd_command('inventory_start',gen_random_uuid(),jsonb_build_object('date',day,'warehouses',jsonb_build_array('QA-LOCAL-A','qa-local-b','QA-LOCAL-A')));i:=(r->>'id')::uuid;
 assert(select jsonb_array_length(data->'expected')from public.inventarydaily_table where id=i)=2,'escopo incluiu outros locais';assert(select jsonb_array_length(data->'warehouses')from public.inventarydaily_table where id=i)=2,'não deduplicou seleção';assert(select jsonb_array_length(data->'box_snapshot')from public.inventarydaily_table where id=i)=2,'sem snapshot';
--- Entrada em outro local é permitida; na origem em contagem continua bloqueada.
+-- Entradas são permitidas em qualquer local; as do local contado entram no escopo e snapshot.
 r:=public.invd_command('box_create',gen_random_uuid(),jsonb_build_object('items',jsonb_build_array(p||'{"warehouse":"QA-LOCAL-C","sheets":7,"damaged":0}')));c:=(r->'ids'->>0)::uuid;
-begin perform public.invd_command('box_create',gen_random_uuid(),jsonb_build_object('items',jsonb_build_array(p)));raise exception 'Entrada no local ativo aceita';exception when raise_exception then if sqlerrm='Entrada no local ativo aceita'then raise;end if;end;
+r:=public.invd_command('box_create',gen_random_uuid(),jsonb_build_object('items',jsonb_build_array(p||'{"sheets":1,"damaged":0}')));active_receipt:=(r->'ids'->>0)::uuid;
+assert(select data->'expected'@>jsonb_build_array(active_receipt)from public.inventarydaily_table where id=i),'Entrada no local ativo não entrou no escopo';assert(select jsonb_array_length(data->'box_snapshot')from public.inventarydaily_table where id=i)=3,'Entrada ativa não entrou no snapshot';
+perform public.invd_command('inventory_scan',gen_random_uuid(),jsonb_build_object('inventory_id',i,'code',active_receipt));
 begin perform public.invd_command('inventory_scan',gen_random_uuid(),jsonb_build_object('inventory_id',i,'code',c));raise exception 'Escaneou caixa fora do local';exception when raise_exception then if sqlerrm='Escaneou caixa fora do local'then raise;end if;end;
 perform public.invd_command('inventory_scan',gen_random_uuid(),jsonb_build_object('inventory_id',i,'code',b));
 perform public.invd_command('inventory_decide',gen_random_uuid(),jsonb_build_object('inventory_id',i,'box_id',a,'outcome','opened'));
 perform public.invd_command('inventory_loose',gen_random_uuid(),p||jsonb_build_object('inventory_id',i,'quantity',8,'damaged',1));
-r:=public.invd_command('inventory_finish',gen_random_uuid(),jsonb_build_object('inventory_id',i,'confirmed_warehouses',jsonb_build_array('QA-LOCAL-A','QA-LOCAL-B')));assert(r->'summary'->>'total_sheets')::bigint=28,'resumo fora do escopo';
+r:=public.invd_command('inventory_finish',gen_random_uuid(),jsonb_build_object('inventory_id',i,'confirmed_warehouses',jsonb_build_array('QA-LOCAL-A','QA-LOCAL-B')));assert(r->'summary'->>'total_sheets')::bigint=29,'resumo fora do escopo';
 -- Reagrupar conserva quantidade física: 8 avulsas -> 5 avulsas + caixa com 3.
 p:=p||jsonb_build_object('quantity',3,'damaged',0,'code',code,'reason','QA agrupamento');r:=public.invd_command('stock_repack',req,p);packed:=(r->>'box_id')::uuid;assert packed is not null,'sem nova caixa';assert public.invd_command('stock_repack',req,p)=r,'reenvio debitou novamente';
 assert(select data->>'source'from public.inventarydaily_table where id=packed)='repack','sem origem';assert(select data->>'invoice'from public.inventarydaily_table where id=packed)='Sem NF identificada','NF indevida';
@@ -34,7 +36,7 @@ perform public.invd_command('stock_transfer',gen_random_uuid(),jsonb_build_objec
 req:=gen_random_uuid();p:=jsonb_build_object('source','box','box_id',b,'quantity',5,'damaged',0,'reason','QA saída manual');r:=public.invd_command('stock_writeoff',req,p);assert public.invd_command('stock_writeoff',req,p)=r,'reenvio da baixa';assert(select(data->>'sheets')::bigint from public.inventarydaily_table where id=b)=15,'saldo da caixa incorreto';
 assert(select(data->>'received_sheets')::bigint from public.inventarydaily_table where id=b)=20,'perdeu quantidade original';
 assert(select data->>'received_warehouse'from public.inventarydaily_table where id=packed)='QA-LOCAL-A','origem do agrupamento mudou';assert(select data->>'warehouse'from public.inventarydaily_table where id=packed)='QA-LOCAL-B','não transferiu';
-assert(select data->'summary'->>'total_sheets'from public.inventarydaily_table where id=i)='28','reescreveu resumo histórico';
+assert(select data->'summary'->>'total_sheets'from public.inventarydaily_table where id=i)='29','reescreveu resumo histórico';
 assert(select(data->'box_snapshot'->1->'data'->>'sheets')::bigint in(10,20)from public.inventarydaily_table where id=i),'snapshot histórico modificado';
 -- Outra contagem no mesmo dia, em local disjunto, é válida.
 begin perform public.invd_command('inventory_start',gen_random_uuid(),jsonb_build_object('date',day,'warehouses',jsonb_build_array('QA-LOCAL-B')));raise exception 'Repetiu local no dia';exception when raise_exception then if sqlerrm='Repetiu local no dia'then raise;end if;end;
@@ -63,5 +65,5 @@ b:=invd_private.loose_balance(p||'{"warehouse":"QA-LOCAL-C"}');assert(b->>'quant
 assert not exists(select 1 from public.inventarydaily_table where kind='box'and data->>'code'='QA-INSUFICIENTE'),'caixa parcial em falha';
 assert exists(select 1 from public.inventarydaily_table where kind='log'and data->>'action'='stock_repack'and data->'result'->>'box_id'=current_setting('qa.packed')),'sem auditoria';
 end$$;
-select 'PASS: locais selecionados/dias disjuntos, escaneamento restrito, entradas em outros locais, snapshot imutável, agrupamento neutro, transferências, baixas, saldos/avarias, idempotência, proteção de bases e última contagem por local. Rollback.'as resultado;
+select 'PASS: locais selecionados/dias disjuntos, escaneamento restrito, entradas em locais contados e livres, snapshot imutável, agrupamento neutro, transferências, baixas, saldos/avarias, idempotência, proteção de bases e última contagem por local. Rollback.'as resultado;
 rollback;

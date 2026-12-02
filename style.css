@@ -173,6 +173,10 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 22px 0; }
 .stat-label { color: var(--muted); font-size: .77rem; }
 .stat-value { color: var(--text); font-size: clamp(1.5rem, 2.5vw, 1.95rem); line-height: 1.2; font-weight: 700; letter-spacing: -.03em; overflow-wrap: anywhere; }
 .stat-card small, .stat-caption { color: var(--muted); font-size: .72rem; line-height: 1.5; }
+.inventory-duration-card { color: var(--text); }
+.inventory-duration-value { color: var(--text); font-variant-numeric: tabular-nums; letter-spacing: 0; }
+.consumption-stat-grid, .consumption-breakdown { min-width: 0; }
+.consumption-breakdown .table-scroll { max-width: 100%; }
 .two-columns, .detail-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
 .form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: start; }
 .form-grid > *, .field { min-width: 0; }
@@ -324,7 +328,7 @@ body.modal-open { overflow: hidden; }
 }
 .label-panel .label-heading { display: grid; grid-template-columns: minmax(0, 1fr) 22mm; align-items: start; gap: 2mm; min-width: 0; min-height: 0; overflow: hidden; }
 .label-panel .label-heading-text { min-width: 0; min-height: 0; overflow: hidden; }
-.label-panel .label-brand-logo { display: block; justify-self: end; width: 22mm; height: 7.6mm; max-width: 22mm; max-height: 7.6mm; object-fit: contain; object-position: right top; }
+.label-panel .label-brand-logo { display: block; justify-self: end; width: 22mm; height: 7.6mm; max-width: 22mm; max-height: 7.6mm; margin: 0; object-fit: contain; object-position: right top; }
 .label-panel .label-heading h3 { margin: 0 0 .5mm; font-size: 9pt; line-height: 1.1; color: #111; }
 .label-panel .label-heading p { margin: 0; font-size: 8.5pt; line-height: 1.05; color: #111; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .label-panel .label-main { display: grid; grid-template-columns: 28mm minmax(0, 1fr); align-items: start; gap: 3mm; min-width: 0; min-height: 0; overflow: hidden; }
@@ -341,6 +345,10 @@ body.modal-open { overflow: hidden; }
 .label-panel .label-barcode img { width: 100%; max-width: 100%; height: 14mm; object-fit: fill; margin: 0; }
 .label-sheet:has(> .label-panel) { width: 100%; max-width: 100mm; height: calc(60mm * var(--label-scale, 1)); padding: 0; border: 0; background: transparent; overflow: hidden; }
 .label-sheet > .label-panel { width: 100mm; max-width: none; transform: scale(var(--label-scale, 1)); transform-origin: top left; }
+/* A fila de impressão usa uma etiqueta física por página, sem limitar o lote à primeira. */
+body.label-batch-print { width: 100mm; min-width: 100mm; max-width: 100mm; height: auto; min-height: 0; max-height: none; margin: 0; padding: 0; overflow: visible; background: #fff; color: #111; }
+body.label-batch-print > .label-panel { width: 100mm; max-width: 100mm; height: 60mm; min-height: 60mm; max-height: 60mm; margin: 0; transform: none; break-inside: avoid-page; page-break-inside: avoid; break-after: page; page-break-after: always; }
+body.label-batch-print > .label-panel:last-child { break-after: auto; page-break-after: auto; }
 .photo-modal, .foto-modal { width: min(1000px, 100%); }
 .photo-modal .dialog-body, .foto-modal .dialog-body { padding: 16px; }
 .photo-viewer { display: flex; align-items: center; justify-content: center; position: relative; width: 100%; min-width: 0; max-width: 100%; min-height: 180px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-alt); overflow: hidden; }
@@ -661,4 +669,7 @@ fieldset.location-selection { grid-template-columns: minmax(0, 1fr); padding: 12
   body.label-print .label-meta { font-size: 9pt; }
   body.label-print .label-meta p { margin-bottom: .4mm; }
   body.label-print .label-barcode, body.label-print .label-barcode svg, body.label-print svg.label-barcode { width: 94mm; max-width: 94mm; height: 14mm; }
+  html:has(body.label-batch-print), body.label-print.label-batch-print { height: auto !important; min-height: 0; max-height: none; overflow: visible !important; }
+  body.label-print.label-batch-print > .label-panel { break-inside: avoid-page; page-break-inside: avoid; break-after: page; page-break-after: always; }
+  body.label-print.label-batch-print > .label-panel:last-child { break-after: auto; page-break-after: auto; }
 }

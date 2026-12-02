@@ -10,13 +10,13 @@ Use o e-mail e senha já cadastrados no PDI. A sessão deste aplicativo é separ
 2. Em **Entradas**, receba cada caixa ou baixe o modelo XLSX e importe um lote. Uma linha corresponde a uma caixa, não a uma nota fiscal. Cada caixa recebe identificação própria, página individual e etiquetas QR/Code128 imprimíveis.
 3. Informe largura e altura em mm para calcular m²: `largura × altura ÷ 1.000.000 × chapas`. Avarias são parte do total físico informado; o sistema mostra também o saldo sem avarias.
 4. Inicie o **Inventário diário** e escolha um ou mais locais, por exemplo G1 e G2 juntos. Percorra somente os locais selecionados na ordem mais prática. Não é necessário agrupar a leitura por tipo, cor ou espessura. A mesma caixa só conta uma vez.
-5. Registre os avulsos por vidro, dimensões e galpão. A contagem diária é nova, não uma soma com os dias anteriores.
-6. Na reconciliação, valide cada caixa não escaneada: aberta, ainda fechada por conferência manual ou não localizada com ocorrência. Só a confirmação explícita de abertura muda a caixa para aberta. Uma caixa não localizada não entra no estoque físico confirmado e volta à lista da próxima conferência.
+5. Em **Lançar chapa avulsa**, selecione tipo, cor, espessura e um tamanho já cadastrado nas caixas. Informe o galpão, a quantidade e as avarias. As medidas vêm do cadastro; as chapas avulsas não precisam de etiqueta. A contagem diária é nova, não uma soma com os dias anteriores.
+6. Revise as caixas sem leitura. É possível confirmar suas aberturas juntas no encerramento; as exceções continuam podendo ser marcadas como fechadas por conferência manual ou não localizadas com ocorrência. A confirmação explícita de abertura arquiva a caixa, sem somar sua quantidade nominal às avulsas já contadas. Uma caixa não localizada não entra no estoque físico confirmado e volta à lista da próxima conferência.
 7. Confirme a conferência de todos os locais selecionados e encerre. O histórico conserva a contagem e as decisões; pode ser exportado em CSV.
 
 ## Regras importantes
 
-- O início congela a lista das caixas previstas apenas nos locais selecionados. Entradas e movimentações ficam bloqueadas nesses locais até encerrar a conferência; os demais continuam disponíveis. Há uma contagem ativa por vez e uma contagem por local/data. Contagens de locais disjuntos podem ser concluídas no mesmo dia.
+- O início registra as caixas previstas e seus snapshots nos locais selecionados. Receber caixas é permitido em qualquer galpão: se o local estiver nesta conferência, as novas caixas são anexadas à lista, aos estados anteriores e ao snapshot, na mesma transação. Entradas em outros locais não ampliam o escopo da contagem. Transferências, agrupamentos e baixas continuam bloqueados nos locais em conferência. Há uma contagem ativa por vez e uma contagem por local/data; locais disjuntos podem ser contados no mesmo dia.
 - Caixas abertas em dias anteriores não voltam a ser exigidas como caixas lacradas. Os avulsos restantes são contados novamente.
 - O cruzamento dos avulsos usa tipo, cor, espessura, largura e altura. O sistema apresenta as caixas candidatas e a capacidade das novas aberturas, mas não inventa a nota fiscal de origem. Sobras antigas, consumo e múltiplas caixas impedem uma atribuição física segura. A diferença entre avulsas e capacidade aberta hoje **não é automaticamente quebra ou consumo**.
 - Importação acrescenta caixas novas. Há prévia; qualquer linha inválida rejeita o lote inteiro. Fórmulas não são aceitas. Repetir a mesma requisição após falha de rede é seguro; reenviar o arquivo como uma nova importação cria novas caixas. Não importar novamente um lote já concluído.
@@ -141,7 +141,7 @@ Nas caixas encerradas, **Chapas na entrada** é uma quantidade histórica, sem s
 
 ## Seleção de itens e ações em lote
 
-Em **Itens**, as caixas fechadas com saldo e fora de locais em conferência possuem uma caixa de seleção. **Selecionar visíveis** marca somente as caixas elegíveis do filtro atual. É possível filtrar outro galpão e acrescentar caixas à mesma seleção; o contador informa quantas selecionadas estão fora do filtro. **Limpar seleção** remove todas as marcações. Caixas não localizadas e registros arquivados não podem entrar em movimentações em lote.
+Em **Itens**, as caixas fechadas com saldo possuem uma caixa de seleção, inclusive durante a conferência, para impressão de etiquetas. As ações de movimentação ficam desabilitadas se a seleção incluir locais em conferência. **Selecionar visíveis** marca somente as caixas elegíveis do filtro atual. É possível filtrar outro galpão e acrescentar caixas à mesma seleção; o contador informa quantas selecionadas estão fora do filtro. **Limpar seleção** remove todas as marcações. Caixas não localizadas e registros arquivados não podem entrar em movimentações em lote.
 
 As ações disponíveis são **Caixas para avulsas**, **Transferir selecionadas** e **Baixar selecionadas**, para até 100 caixas por lote. Todas operam sobre caixas inteiras. A janela de confirmação consulta os dados atuais e apresenta códigos, origens, chapas e avarias; exige motivo e confirmação explícita. Na transferência, todas vão para o mesmo destino, que deve ser diferente das origens e estar fora de conferência. A baixa retira integralmente as chapas das caixas listadas; retiradas parciais continuam disponíveis no ajuste individual.
 
@@ -174,3 +174,42 @@ As médias são ponderadas pelos dias de calendário comparáveis de cada local:
 A pizza e o gráfico de barras permitem agrupar por tipo, cor ou espessura e alternar chapas úteis/m² úteis. Na pizza, mais de oito categorias viram sete grupos principais e “Outros”, preservando o total e evitando excesso de fatias; as barras mantêm o detalhamento. O gráfico de compra voltou ao mesmo tamanho dos demais, com SVG limitado a 640 px para evitar ampliação exagerada.
 
 `sql/scoped-stock-operations.sql` registra a implantação. `tests/scoped-stock-operations.sql` validou seleção múltipla, dias disjuntos, snapshots, entradas em locais livres, agrupamento neutro, transferências, baixas, saldo/avarias, idempotência e proteção de históricos em transação com rollback. Os testes de BI/DOM/SVG também cobrem os novos fluxos; a verificação de pixels e impressora física permanece dependente do equipamento.
+
+
+## Rotina de conferência, avulsas e duração
+
+O fluxo permite iniciar o inventário, receber novas caixas em qualquer galpão, imprimir etiquetas e fazer as leituras. Entradas no escopo ativo atualizam as caixas esperadas, os estados anteriores e o snapshot atomicamente; repetir uma requisição não anexa outra vez. Entradas em outros endereços permanecem fora da conferência selecionada. A impressão não movimenta estoque, por isso pode ser feita durante a contagem.
+
+**Lançar chapa avulsa** oferece seletores encadeados de tipo, cor, espessura e tamanho conhecido. O tamanho é uma combinação de largura e altura já cadastrada; o operador informa apenas o local, a quantidade, as avarias e uma observação opcional. A opção não exige identificar nota fiscal ou caixa de origem, nem etiquetar cada chapa avulsa. As avulsas continuam agrupadas pela combinação exata de vidro, dimensões e galpão.
+
+Ao concluir, uma confirmação explícita abrange as caixas que continuam sem leitura e sem decisão individual. A lista enviada deve corresponder exatamente às pendências atuais; novas entradas, leituras ou decisões feitas depois da tela exigem atualizar a conferência. Exceções fechadas ou não localizadas continuam disponíveis. Cada abertura coletiva recebe auditoria própria vinculada ao encerramento. O ato de abrir arquiva a caixa, enquanto o saldo avulso é exclusivamente o que foi contado.
+
+A duração começa no início da conferência e termina no encerramento. É tempo corrido, inclui pausas e permanece ao sair e voltar à plataforma; não mede apenas cliques ou tempo de tela. Não existe prazo limite nem contagem regressiva. Início, término e `duration_seconds` são gravados pelo relógio do servidor; o visor progressivo é neutro e seu temporizador é limpo ao sair da rota ou da sessão. Históricos anteriores usam seus timestamps disponíveis; não é inventada duração quando falta base.
+
+`sql/daily-count-flow.sql` registra a atualização. `tests/daily-count-flow.sql` reproduz iniciar/receber/etiquetar/conferir, escopos, confirmação coletiva, exceções, idempotência e duração numa transação com rollback. A regressão `tests/scoped-stock-operations.sql` foi atualizada para permitir entradas durante a contagem, mantendo os bloqueios das movimentações.
+
+## Consumo observado de chapas
+
+O painel **Consumo e variação de chapas** compara inventários concluídos do mesmo local, pela combinação exata de tipo, cor, espessura, largura e altura. Usa snapshots, leituras, decisões e avulsas históricas, sem reescrever contagens anteriores quando uma caixa atual muda. Aberturas e reagrupamentos são neutros; recebimentos externos e transferências são ajustados antes de calcular a redução.
+
+Para cada intervalo e combinação/local:
+
+`saldo esperado após baixas = saldo anterior + entradas + transferências recebidas − transferências enviadas − baixas manuais`
+
+`variação ajustada = saldo atual − saldo esperado após baixas`
+
+`consumo observado = baixas manuais + máximo(0, −variação ajustada)`
+
+Assim, 10 caixas com 10 chapas somam 100; na contagem seguinte, 9 caixas e 5 avulsas somam 95, indicando 5 chapas de saída observada. Não se somam novamente as 10 chapas nominais da caixa aberta. Uma variação positiva permanece identificada como ajuste/entrada adicional e não vira consumo negativo. A redução observada não identifica por si só venda, quebra ou outro motivo.
+
+A tela mostra quantidades, média, frequência, agrupamento por tipo/cor/espessura, ranking de maior e menor saída e intervalos detalhados. A média é `chapas observadas ÷ dias de calendário comparáveis por local`, em **chapas/local/dia**; o denominador de dias não é multiplicado pela quantidade de SKUs. A frequência é a proporção de comparações locais válidas que apresentam saída. Sem duas contagens confiáveis, mostra **Sem base**. Quando há dias sem inventário, apresenta o intervalo e sua média, sem atribuir saídas a dias que não foram contados. Caixas não localizadas ou evidências incompletas fazem o intervalo ser desconsiderado.
+
+`consumption.js` e `tests/consumption.mjs` cobrem o exemplo 100→95, entradas, transferências, baixas únicas, ajustes, lacunas, filtros múltiplos, dimensões, rankings e preservação histórica.
+
+## XLSX da conferência e etiquetas em lote
+
+Na conferência concluída, **Exportar conferência XLSX** gera abas de resumo, caixas, avulsas, totais por vidro/local, ocorrências e consumo do intervalo, incluindo horários, duração e autoria. O arquivo usa os dados históricos daquele inventário. Códigos completos e textos são preservados; texto semelhante a fórmula permanece texto. Conferências legadas sem snapshot utilizam os grupos gravados com aviso, sem reconstruir caixas a partir de saldos atuais. Nenhum arquivo binário é salvo no Supabase.
+
+Em **Itens**, selecione as caixas e use **Imprimir etiquetas selecionadas**. A janela consulta o cadastro atual e monta uma etiqueta de **100 × 60 mm por página**, com logo, data de entrada, QR e código de barras integrais. Caixas abertas, sem saldo ou não localizadas não entram na seleção; caixas fechadas em conferência podem ser impressas. A impressão não realiza baixa nem altera quantidades. O mesmo ajuste de papel 100 × 60 mm, escala real e margens zero da impressão individual vale para o lote; a confirmação do equipamento físico continua necessária.
+
+`inventory-export.js` e `tests/inventory-export.mjs` verificam o XLSX real por escrita/leitura com a biblioteca local. O QA DOM verifica o fluxo, a duração, a impressão em lote, a preservação dos códigos e as exportações.

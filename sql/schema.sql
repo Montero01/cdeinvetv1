@@ -148,7 +148,7 @@ select jsonb_build_object(
 $$;
 
 create function invd_private.command(p_action text,p_request_id uuid,p_payload jsonb) returns jsonb language plpgsql security definer set search_path='' as $$
-declare actor public.profiles;session public.inventarydaily_table;box public.inventarydaily_table;prev public.inventarydaily_table;row_id uuid;sid uuid;out jsonb;v jsonb;x jsonb;ids jsonb:='[]';d date;cat text;val text;n integer;qty numeric;existing_id uuid;canonical text;source_kind text;balance jsonb;available_q bigint;available_d bigint;move_q bigint;move_d bigint;from_loc text;to_loc text;new_box_id uuid;event_time timestamptz;batch_action text;batch_results jsonb;batch_quantity bigint;batch_damaged bigint;batch_box_ids jsonb;
+declare actor public.profiles;session public.inventarydaily_table;box public.inventarydaily_table;prev public.inventarydaily_table;row_id uuid;sid uuid;out jsonb;v jsonb;x jsonb;ids jsonb:='[]';d date;cat text;val text;n integer;qty numeric;existing_id uuid;canonical text;source_kind text;balance jsonb;available_q bigint;available_d bigint;move_q bigint;move_d bigint;from_loc text;to_loc text;new_box_id uuid;event_time timestamptz;batch_action text;batch_results jsonb;batch_quantity bigint;batch_damaged bigint;batch_box_ids jsonb;added_box_ids jsonb;added_box_states jsonb;added_box_snapshot jsonb;pending_box_ids jsonb;opening_box_ids jsonb;started_time timestamptz;elapsed_seconds bigint;
 begin
 if not invd_private.allowed() then raise exception 'Seu perfil não tem acesso ao inventário.' using errcode='42501';end if;
 if p_action in('inventory_delete','box_delete','reorder_rule_save','reorder_rule_delete') and not invd_private.manager() then raise exception 'Somente gerência, diretoria e master podem excluir ou gerenciar parâmetros de reposição.' using errcode='42501';end if;
@@ -332,6 +332,8 @@ if row_id is null then insert into public.inventarydaily_table(kind,data,created
 elsif p_action='box_create' then
 
 if coalesce(jsonb_typeof(p_payload->'items'),'null')<>'array' or coalesce(jsonb_array_length(p_payload->'items'),0) not between 1 and 500 then raise exception 'Envie de 1 a 500 caixas por importação.';end if;
+-- O mutex mantém recebimento, escopo e encerramento consistentes na mesma transação.
+select *into session from public.inventarydaily_table where kind='inventory'and data->>'status'='active'for update;
 n:=0;for x in select * from jsonb_array_elements(p_payload->'items') loop n:=n+1;
 v:=invd_private.spec(x);row_id:=gen_random_uuid();
 -- Catálogos controlados, inclusive via importação.
@@ -341,10 +343,20 @@ foreach cat in array array['type','color','thickness','warehouse'] loop
  if canonical is null then raise exception 'Registro %: % "%" não encontrado no cadastro. Confira a aba Cadastros.',n,case cat when 'type'then'Tipo de vidro'when'color'then'Cor'when'thickness'then'Espessura (mm)'else'Galpão/local'end,val;end if;
  v:=v||jsonb_build_object(case when cat='thickness'then'thickness_mm'else cat end,case when cat='thickness'then to_jsonb(canonical::numeric)else to_jsonb(canonical)end);
 end loop;
-if exists(select 1 from public.inventarydaily_table where kind='inventory'and data->>'status'='active'and invd_private.scope_has(data->'warehouses',v->>'warehouse'))then raise exception 'Conclua o inventário no local % antes de registrar entradas.',v->>'warehouse';end if;
 event_time:=clock_timestamp();v:=v||jsonb_build_object('code','CDE-'||upper(replace(row_id::text,'-','')),'source','receipt','received_at',event_time,'received_warehouse',v->>'warehouse','received_sheets',v->'sheets','received_damaged',v->'damaged');
 insert into public.inventarydaily_table(id,kind,data,created_by,created_by_name,created_at,updated_at)values(row_id,'box',v,actor.id,actor.full_name,event_time,event_time);ids:=ids||to_jsonb(row_id);end loop;
 out:=jsonb_build_object('ids',ids,'id',ids->>0);
+if session.id is not null then
+ select coalesce(jsonb_agg(b.id order by b.created_at,b.id),'[]'),coalesce(jsonb_object_agg(b.id::text,jsonb_build_object('status','sealed')),'{}'),coalesce(jsonb_agg(to_jsonb(b)order by b.created_at,b.id),'[]')into added_box_ids,added_box_states,added_box_snapshot
+ from public.inventarydaily_table b where b.kind='box'and b.id in(select value::uuid from jsonb_array_elements_text(ids))and invd_private.scope_has(session.data->'warehouses',b.data->>'warehouse');
+ if jsonb_array_length(added_box_ids)>0 then
+  -- Em contagens legadas sem snapshot, reconstrói apenas a base anterior antes de anexar as entradas.
+  v:=case when jsonb_typeof(session.data->'box_snapshot')='array'then session.data->'box_snapshot'else(select coalesce(jsonb_agg(to_jsonb(b)order by b.created_at,b.id),'[]')from public.inventarydaily_table b where b.kind='box'and session.data->'expected'@>jsonb_build_array(b.id))end;
+  x:=case when jsonb_typeof(session.data->'before_states')='object'then session.data->'before_states'else(select coalesce(jsonb_object_agg(b.id::text,jsonb_build_object('status',b.data->>'status')),'{}')from public.inventarydaily_table b where b.kind='box'and session.data->'expected'@>jsonb_build_array(b.id))end;
+  update public.inventarydaily_table set data=data||jsonb_build_object('expected',coalesce(data->'expected','[]')||added_box_ids,'before_states',x||added_box_states,'box_snapshot',v||added_box_snapshot,'received_during_count',coalesce(data->'received_during_count','[]')||added_box_ids),updated_at=clock_timestamp()where id=session.id;
+  out:=out||jsonb_build_object('inventory_id',session.id,'added_to_inventory',added_box_ids);
+ end if;
+end if;
 elsif p_action='inventory_start'then
 begin d:=(p_payload->>'date')::date;exception when others then raise exception 'Data inválida.';end;
 if d is null or d>(now()at time zone'America/Manaus')::date then raise exception 'Informe uma data válida, sem data futura.';end if;
@@ -357,7 +369,8 @@ end loop;
 if exists(select 1 from public.inventarydaily_table where kind='inventory'and data->>'status'='active')then raise exception 'Já existe um inventário em andamento. Conclua ou exclua a contagem ativa antes de iniciar outra.';end if;
 if exists(select 1 from public.inventarydaily_table where kind='inventory'and work_date>=d and invd_private.scopes_overlap(data->'warehouses',v))then raise exception 'Já existe inventário nesta data ou em data posterior para um dos locais selecionados.';end if;
 select coalesce(jsonb_agg(id order by created_at,id),'[]')into ids from public.inventarydaily_table where kind='box'and data->>'status'in('sealed','missing')and invd_private.scope_has(v,data->>'warehouse');
-insert into public.inventarydaily_table(kind,work_date,data,created_by,created_by_name,created_at,updated_at)values('inventory',d,jsonb_build_object('status','active','expected',ids,'warehouses',v,'before_states',(select coalesce(jsonb_object_agg(id::text,jsonb_build_object('status',data->>'status')),'{}')from public.inventarydaily_table where kind='box'and ids@>jsonb_build_array(id)),'box_snapshot',(select coalesce(jsonb_agg(to_jsonb(b)order by b.created_at,b.id),'[]')from public.inventarydaily_table b where b.kind='box'and ids@>jsonb_build_array(b.id))),actor.id,actor.full_name,clock_timestamp(),clock_timestamp())returning id into row_id;out:=jsonb_build_object('id',row_id);
+event_time:=clock_timestamp();
+insert into public.inventarydaily_table(kind,work_date,data,created_by,created_by_name,created_at,updated_at)values('inventory',d,jsonb_build_object('status','active','started_at',event_time,'expected',ids,'warehouses',v,'before_states',(select coalesce(jsonb_object_agg(id::text,jsonb_build_object('status',data->>'status')),'{}')from public.inventarydaily_table where kind='box'and ids@>jsonb_build_array(id)),'box_snapshot',(select coalesce(jsonb_agg(to_jsonb(b)order by b.created_at,b.id),'[]')from public.inventarydaily_table b where b.kind='box'and ids@>jsonb_build_array(b.id))),actor.id,actor.full_name,event_time,event_time)returning id into row_id;out:=jsonb_build_object('id',row_id,'started_at',event_time);
 elsif p_action in('inventory_scan','inventory_loose','inventory_loose_remove','inventory_decide','inventory_finish') then
 if p_action='inventory_loose_remove' then select parent_id into sid from public.inventarydaily_table where id=(p_payload->>'id')::uuid and kind='loose';else sid:=(p_payload->>'inventory_id')::uuid;end if;
 select * into session from public.inventarydaily_table where id=sid and kind='inventory' for update;
@@ -387,13 +400,33 @@ v:=jsonb_build_object('box_id',box.id,'outcome',val,'notes',left(coalesce(p_payl
 insert into public.inventarydaily_table(kind,parent_id,work_date,data,created_by,created_by_name)values('decision',sid,session.work_date,v,actor.id,actor.full_name)
 on conflict (parent_id,(data->>'box_id')) where kind='decision' do update set data=excluded.data,updated_at=now(),created_by=excluded.created_by,created_by_name=excluded.created_by_name returning id into row_id;out:=jsonb_build_object('id',row_id);
 else
+select coalesce(jsonb_agg(b.value::uuid order by b.ordinality),'[]')into pending_box_ids from jsonb_array_elements_text(session.data->'expected')with ordinality b(value,ordinality)where not exists(select 1 from public.inventarydaily_table x where x.parent_id=sid and x.kind in('scan','decision')and x.data->>'box_id'=b.value);
+opening_box_ids:='[]';
+if p_payload?'opened_box_ids'then
+ if coalesce(jsonb_typeof(p_payload->'opened_box_ids'),'null')<>'array'then raise exception 'Confirme as caixas sem leitura em uma lista válida.';end if;
+ for x in select value from jsonb_array_elements(p_payload->'opened_box_ids')loop
+  if jsonb_typeof(x)<>'string'then raise exception 'Identificação de caixa inválida na confirmação de abertura.';end if;
+  begin existing_id:=(x#>>'{}')::uuid;exception when others then raise exception 'Identificação de caixa inválida na confirmação de abertura.';end;
+  if existing_id is null or opening_box_ids@>jsonb_build_array(existing_id)then raise exception 'Uma caixa não pode aparecer duas vezes na confirmação de abertura.';end if;
+  opening_box_ids:=opening_box_ids||jsonb_build_array(existing_id);
+ end loop;
+ if not(opening_box_ids@>pending_box_ids and pending_box_ids@>opening_box_ids)then raise exception 'Confirme exatamente as caixas ainda sem leitura e sem decisão. Atualize a conferência antes de encerrar.';end if;
+ -- Abertura encerra a caixa; o saldo avulso é exclusivamente a contagem física informada.
+ for val in select value from jsonb_array_elements_text(opening_box_ids)loop
+  perform invd_private.command('inventory_decide',gen_random_uuid(),jsonb_build_object('inventory_id',sid,'box_id',val,'outcome','opened','notes','Abertura confirmada no encerramento do inventário.','finish_request_id',p_request_id));
+ end loop;
+end if;
 if exists(select 1 from jsonb_array_elements_text(session.data->'expected')b where not exists(select 1 from public.inventarydaily_table x where x.parent_id=sid and x.kind in('scan','decision') and x.data->>'box_id'=b.value))then raise exception 'Valide todas as caixas não escaneadas antes de encerrar.';end if;
 if coalesce(jsonb_typeof(p_payload->'confirmed_warehouses'),'null')<>'array' or not((p_payload->'confirmed_warehouses') @> (session.data->'warehouses')) or not((session.data->'warehouses') @> (p_payload->'confirmed_warehouses'))then raise exception 'Confirme a contagem de todos os galpões, inclusive os avulsos.';end if;
 v:=invd_private.summary(sid);
 update public.inventarydaily_table b set data=b.data||jsonb_build_object('status',case when exists(select 1 from public.inventarydaily_table x where x.kind='decision' and x.parent_id=sid and x.data->>'box_id'=b.id::text and x.data->>'outcome'='missing')then 'missing' else 'sealed' end),updated_at=now() where b.kind='box' and session.data->'expected' @> jsonb_build_array(b.id);
 update public.inventarydaily_table b set data=b.data||jsonb_build_object('status','opened','opened_on',session.work_date,'opened_inventory_id',sid),updated_at=now() where b.kind='box' and exists(select 1 from public.inventarydaily_table x where x.kind='decision' and x.parent_id=sid and x.data->>'box_id'=b.id::text and x.data->>'outcome'='opened');
-update public.inventarydaily_table set data=data||jsonb_build_object('status','closed','summary',v,'closed_at',clock_timestamp(),'closed_by',actor.id,'closed_by_name',actor.full_name),updated_at=now()where id=sid;
-out:=jsonb_build_object('id',sid,'summary',v);
+event_time:=clock_timestamp();
+begin started_time:=coalesce((session.data->>'started_at')::timestamptz,session.created_at);exception when others then started_time:=session.created_at;end;
+if started_time is null or not isfinite(started_time)then started_time:=session.created_at;end if;
+elapsed_seconds:=greatest(0,floor(extract(epoch from(event_time-started_time))))::bigint;
+update public.inventarydaily_table set data=data||jsonb_build_object('status','closed','summary',v,'started_at',started_time,'closed_at',event_time,'duration_seconds',elapsed_seconds,'closed_by',actor.id,'closed_by_name',actor.full_name),updated_at=event_time where id=sid;
+out:=jsonb_build_object('id',sid,'summary',v,'started_at',started_time,'closed_at',event_time,'duration_seconds',elapsed_seconds,'opened_box_ids',opening_box_ids);
 end if;
 else raise exception 'Operação desconhecida.';end if;
 insert into public.inventarydaily_table(kind,parent_id,data,created_by,created_by_name)values('log',sid,jsonb_build_object('request_id',p_request_id,'action',p_action,'payload',p_payload,'result',out),actor.id,actor.full_name);
