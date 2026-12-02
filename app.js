@@ -80,7 +80,29 @@ function deleteRecord(kind,row){
   });body.append(form);
  });
 }
-function table(headers,bodyRows){const wrap=el('div','table-scroll');const t=el('table');const head=el('thead');const tr=el('tr');headers.forEach(h=>tr.append(el('th','',h)));head.append(tr);const body=el('tbody');bodyRows.forEach(cells=>{const row=el('tr');cells.forEach(value=>{const cell=el('td');if(value instanceof Node)cell.append(value);else cell.textContent=value??'—';row.append(cell);});body.append(row);});append(t,head,body);wrap.append(t);return wrap;}
+function table(headers,bodyRows,options={}){
+ const wrap=el('div','table-scroll'),t=el('table','data-table'+(options.className?' '+options.className:'')),head=el('thead'),tr=el('tr'),body=el('tbody');
+ wrap.dataset.columns=String(headers.length);wrap.setAttribute('tabindex','0');wrap.setAttribute('role','region');wrap.setAttribute('aria-label',options.label||'Tabela de dados');
+ const forcedNumbers=new Set(options.numericColumns||[]);
+ function kind(value,index){
+  if(forcedNumbers.has(index))return 'number';
+  if(value instanceof Node){
+   if(value.matches?.('input[type=checkbox]')||value.querySelector?.('input[type=checkbox]'))return 'select';
+   if(value.matches?.('button,.button,.toolbar')||value.querySelector?.('button,.button'))return 'actions';
+   if(value.matches?.('.badge'))return 'status';
+   if(value.matches?.('.compact-code,.item-link,code'))return 'code';
+  }
+  const label=String(headers[index]).toLocaleLowerCase('pt-BR');
+  if(/^(data|quando|de|até|duração)$/.test(label))return 'date';
+  const textual=/código|identifica|nota fiscal|vidro|galpão|origem|destino|situação|responsável|motivo|relato|referência/.test(label);
+  if(!textual&&(typeof value==='number'&&Number.isFinite(value)||typeof value==='string'&&/^[+−-]?\d[\d.,]*(?:\s*%)?$/.test(value.trim())))return 'number';
+  return 'text';
+ }
+ const types=headers.map((_,index)=>{const found=[...new Set(bodyRows.map(cells=>kind(cells[index],index)))];return forcedNumbers.has(index)?'number':found.length===1?found[0]:'text';});
+ headers.forEach((label,index)=>{const th=el('th','table-cell-'+types[index],label);th.setAttribute('scope','col');th.dataset.column=String(index);if(options.headerTitles?.[index])th.title=options.headerTitles[index];tr.append(th);});head.append(tr);
+ bodyRows.forEach(cells=>{const row=el('tr');cells.forEach((value,index)=>{const cell=el('td','table-cell-'+kind(value,index));cell.dataset.label=String(headers[index]??'');if(value instanceof Node)cell.append(value);else cell.textContent=value??'—';row.append(cell);});body.append(row);});
+ append(t,head,body);wrap.append(t);return wrap;
+}
 function stat(label,value,detail){return append(el('article','stat-card'),el('span','stat-label',label),el('strong','stat-value',value),el('small','muted',detail||''));}
 function statsSummary(boxes,loose=[]){const s=U.summarize(boxes,loose);return {sheets:s.sheets_box,m2:s.m2_box,damaged:s.sheets_damaged,looseSheets:s.sheets_loose,looseM2:s.m2_loose,good:s.sheets_good,goodM2:s.m2_good};}
 function overview(main){
@@ -279,7 +301,7 @@ function printLabel(b){
  const label=source.cloneNode(true),canvas=source.querySelector('canvas'),sourceImage=source.querySelector('.label-qr img');
  if(canvas||sourceImage){const img=win.document.createElement('img');img.src=canvas?canvas.toDataURL():sourceImage.src;img.alt='QR Code '+b.data.code;label.querySelector('.label-qr').replaceChildren(img);}
  win.document.body.append(label);
- const css=win.document.createElement('link');css.rel='stylesheet';css.href=new URL('style.css?v=20261202-rotina',location.href).href;
+ const css=win.document.createElement('link');css.rel='stylesheet';css.href=new URL('style.css?v=20261202-tabelas',location.href).href;
  css.onload=async()=>{const images=[...label.querySelectorAll('img')];await Promise.all(images.map(img=>img.complete?Promise.resolve():new Promise(resolve=>{img.onload=resolve;img.onerror=resolve;})));if(!win.closed){win.focus();win.print();}};
  css.onerror=()=>{toast('Não foi possível carregar o formato de impressão. Atualize a página e tente novamente.',true);};win.document.head.append(css);
 }
@@ -295,7 +317,7 @@ async function printSelectedLabels(ids){
    const {label,qr,barcode}=itemLabel(b);new QRCode(qr,{text:new URL('#item='+b.id,location.href).href,width:164,height:164,correctLevel:QRCode.CorrectLevel.M});JsBarcode(barcode,b.data.code,{format:'CODE128',width:1.5,height:42,displayValue:true,fontSize:11,margin:16});
    const canvas=qr.querySelector('canvas'),sourceImage=qr.querySelector('img');if(canvas||sourceImage){const img=win.document.createElement('img');img.src=canvas?canvas.toDataURL():sourceImage.src;img.alt='QR Code '+b.data.code;qr.replaceChildren(img);}win.document.body.append(label);
   }
-  const css=win.document.createElement('link');css.rel='stylesheet';css.href=new URL('style.css?v=20261202-rotina',location.href).href;
+  const css=win.document.createElement('link');css.rel='stylesheet';css.href=new URL('style.css?v=20261202-tabelas',location.href).href;
   css.onload=async()=>{const images=[...win.document.querySelectorAll('img')];await Promise.all(images.map(img=>img.complete?Promise.resolve():new Promise(resolve=>{img.onload=resolve;img.onerror=resolve;})));if(context===owner&&!win.closed){win.focus();win.print();}};
   css.onerror=()=>{if(context===owner)toast('Não foi possível carregar o formato de impressão. Tente novamente.',true);win.close?.();};win.document.head.append(css);
  }catch(error){win.close?.();if(context===owner)toast(error.message,true);}
@@ -493,7 +515,17 @@ function looseForm(inv){
 }
 function removeLoose(row){const send=sender();openModal('Remover contagem avulsa',body=>{body.append(el('p','','Remover este lançamento da conferência atual? A alteração ficará no histórico.'));const error=el('div');const remove=btn('× Remover',async()=>{remove.disabled=true;try{await send('inventory_loose_remove',{id:row.id});await refresh();closeModal();render();toast('Contagem removida.');}catch(e){showError(error,e);remove.disabled=false;}},'danger');body.append(error,append(el('div','form-actions'),btn('Cancelar',closeModal,'secondary'),remove));});}
 function decisionForm(inv,box,existing){modalForm('Validar caixa '+U.shortCode(box.data.code),form=>{form.append(el('p','full-width',boxName(box)),el('p','muted full-width',`${num(box.data.sheets,0)} chapas · ${box.data.warehouse} · NF ${box.data.invoice}`));const outcome=field(form,'Situação encontrada','outcome','select','',true);options(outcome,[['opened','Confirmo que foi aberta'],['sealed','Continua fechada · conferência manual'],['missing','Não localizada · registrar ocorrência']]);outcome.value=existing?.data.outcome||'';const notes=field(form,'Observação / ocorrência','notes','textarea',existing?.data.notes||'');outcome.addEventListener('change',()=>{notes.required=outcome.value!=='opened';});notes.required=existing?.data.outcome&&existing.data.outcome!=='opened';form.append(notice('Chapas avulsas ficam agrupadas por tipo, cor, espessura e dimensões. Havendo mais de uma caixa compatível, a nota fiscal de origem não é presumida.'));return()=>({inventory_id:inv.id,box_id:box.id,outcome:outcome.value,notes:notes.value.trim()});},'inventory_decide');}
-function reconciliation(inv){const boxes=inventoryBoxes(inv);const scans=kinds('scan').filter(r=>r.parent_id===inv.id);const loose=kinds('loose').filter(r=>r.parent_id===inv.id);const decisions=kinds('decision').filter(r=>r.parent_id===inv.id);const opened=boxes.filter(b=>decisions.some(d=>d.data.box_id===b.id&&d.data.outcome==='opened')||inv.data.status==='active'&&!scans.some(r=>r.data.box_id===b.id)&&!decisions.some(r=>r.data.box_id===b.id));const groups=new Map();for(const b of [...opened,...loose]){const d=b.data,key=U.sku(d);if(!groups.has(key))groups.set(key,{data:d,boxes:[],loose:0,damaged:0});const g=groups.get(key);if(b.kind==='box')g.boxes.push(b);else{g.loose+=Number(d.quantity);g.damaged+=Number(d.damaged||0);}}const wrap=el('div');if(!groups.size){wrap.append(empty('Confirme as aberturas e registre as chapas avulsas para comparar.'));return wrap;}wrap.append(table(['Vidro',inv.data.status==='active'?'Caixas abertas / a confirmar':'Caixas abertas nesta conferência','Chapas nas caixas abertas','Avulsas contadas','Diferença versus capacidade aberta hoje','Origem'],[...groups.values()].map(g=>{const expected=g.boxes.reduce((s,b)=>s+Number(b.data.sheets),0);return[boxName(g.data),num(g.boxes.length,0),num(expected,0),num(g.loose,0),num(g.loose-expected,0),'Origem não determinada · pode incluir saldos anteriores'];})));wrap.append(notice('O comparativo mostra as caixas abertas nesta conferência e as avulsas contadas hoje. Avulsas podem incluir saldos de dias anteriores; divergência não significa consumo ou quebra automaticamente. A origem por nota fiscal não é atribuída quando houver mais de uma caixa compatível.'));return wrap;}
+function reconciliation(inv){
+ const boxes=inventoryBoxes(inv),scans=kinds('scan').filter(r=>r.parent_id===inv.id),loose=kinds('loose').filter(r=>r.parent_id===inv.id),decisions=kinds('decision').filter(r=>r.parent_id===inv.id);
+ const opened=boxes.filter(b=>decisions.some(d=>d.data.box_id===b.id&&d.data.outcome==='opened')||inv.data.status==='active'&&!scans.some(r=>r.data.box_id===b.id)&&!decisions.some(r=>r.data.box_id===b.id));
+ const groups=new Map();for(const b of [...opened,...loose]){const d=b.data,key=U.sku(d);if(!groups.has(key))groups.set(key,{data:d,boxes:[],loose:0,damaged:0});const g=groups.get(key);if(b.kind==='box')g.boxes.push(b);else{g.loose+=Number(d.quantity);g.damaged+=Number(d.damaged||0);}}
+ const wrap=el('div','reconciliation-block');if(!groups.size){wrap.append(empty('Confirme as aberturas e registre as chapas avulsas para comparar.'));return wrap;}
+ const headers=['Vidro',inv.data.status==='active'?'Caixas abertas / a confirmar':'Caixas abertas','Chapas em caixas','Avulsas','Diferença (chapas)'];
+ const titles=['Tipo, cor, espessura e dimensões da chapa',inv.data.status==='active'?'Caixas abertas ou com abertura a confirmar nesta conferência':'Caixas abertas nesta conferência','Quantidade de chapas nas caixas abertas nesta conferência','Chapas avulsas contadas nesta conferência','Avulsas contadas menos a quantidade nas caixas abertas nesta conferência'];
+ wrap.append(table(headers,[...groups.values()].map(g=>{const expected=g.boxes.reduce((sum,b)=>sum+Number(b.data.sheets),0);return [boxName(g.data),num(g.boxes.length,0),num(expected,0),num(g.loose,0),num(g.loose-expected,0)];}),{className:'reconciliation-table',label:'Comparação de caixas abertas e chapas avulsas',numericColumns:[1,2,3,4],headerTitles:titles}));
+ wrap.append(notice('Avulsas podem incluir saldos anteriores. A diferença compara as avulsas contadas com as chapas nas caixas abertas nesta conferência; não representa, sozinha, consumo ou quebra. A origem por nota fiscal não é presumida.'));
+ return wrap;
+}
 function scanCamera(inv){
  const owner=context;
  openModal('Escanear QR Code ou código de barras',body=>{

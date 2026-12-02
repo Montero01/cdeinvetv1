@@ -460,3 +460,48 @@ await countFlow.route('items');checkVisible(countFlow,true);await countFlow.clic
 const batchPrintCSS=fs.readFileSync(new URL('style.css',base),'utf8');assert.match(batchPrintCSS,/label-batch-print/);assert.match(batchPrintCSS,/break-after:\s*page/);assert.match(batchPrintCSS,/100mm/);assert.match(batchPrintCSS,/60mm/);
 countFlow.document.getElementById('logout-button').click();await flush();assert.equal(countFlow.activeTimers(),0,'logout clears all elapsed tracking');assert.equal(countFlow.document.getElementById('app-screen').hidden,true);
 console.log('PASS: persisted non-competitive elapsed duration, known-size loose-sheet entry, active-location receipts and immutable expected snapshots, collective unopened-label confirmation, 100→95 physical conservation, 5 observed sheets by characteristic, XLSX download and full-identity 100x60 batch labels.');
+
+// The table layout must retain complete evidence even when descriptions are long.
+// These assertions verify semantic, scrollable structure and unchanged values;
+// actual viewport dimensions are checked by the visual QA, not the DOM harness.
+const tableLongType='Habitat Neutro Refletivo Laminado para Fachadas e Grandes Vãos';
+const tableLongInvoice='NF IMPORTAÇÃO 000123456 / FORNECEDOR VIDROS INDUSTRIAIS';
+const tableCountBoxes=[
+ {id:'table-long-box-a',kind:'box',created_at:'2026-12-01T10:00:00Z',updated_at:'2026-12-01T10:00:00Z',data:{...sample,type:'Comum',color:'Incolor',thickness_mm:8,width_mm:3600,height_mm:2400,sheets:13,damaged:0,code:'CDE-088D5339EA7C4586903D084462048FEF',invoice:tableLongInvoice}},
+ {id:'table-long-box-b',kind:'box',created_at:'2026-12-01T10:01:00Z',updated_at:'2026-12-01T10:01:00Z',data:{...sample,type:tableLongType,color:'Cinza Claro',thickness_mm:10,width_mm:3210,height_mm:2200,sheets:3,damaged:0,code:'CDE-43383A91023A4667A478217CD0839B63',invoice:'NF 789'}}
+];
+const tableCount={id:'table-long-count',kind:'inventory',work_date:'2026-12-02',created_at:'2026-12-02T10:00:00Z',data:{status:'active',started_at:'2026-12-02T10:00:00Z',expected:tableCountBoxes.map(box=>box.id),box_snapshot:structuredClone(tableCountBoxes),warehouses:['Galpão 1']}};
+const tableLoose={id:'table-long-loose',kind:'loose',parent_id:tableCount.id,created_at:'2026-12-02T10:10:00Z',data:{...tableCountBoxes[0].data,quantity:5,damaged:0}};
+const tableRecords=[...catalogs,...tableCountBoxes,tableCount,tableLoose];
+const tableUI=await setup({records:tableRecords});await tableUI.route('daily');
+const comparisonTable=[...tableUI.main.querySelectorAll('table')].find(table=>[...table.querySelectorAll('thead th')].some(th=>th.textContent==='Diferença (chapas)'));
+assert(comparisonTable,'reconciliation must expose its quantitative comparison table');
+const comparisonHeaders=[...comparisonTable.querySelectorAll('thead th')];
+assert.equal(comparisonHeaders.length,5,'one repeated origin paragraph must not consume a column in every row');
+assert.equal(comparisonHeaders[0].textContent,'Vidro');
+assert(!comparisonHeaders.some(th=>th.textContent==='Origem'));
+assert(comparisonHeaders.every(th=>th.getAttribute('scope')==='col'),'column headers must remain associated with their data');
+const comparisonRows=[...comparisonTable.querySelectorAll('tbody tr')];assert.equal(comparisonRows.length,2);
+assert.deepEqual([...comparisonRows[0].querySelectorAll('td')].slice(1).map(td=>td.textContent),['1','13','5','-8'],'table spacing changes cannot change the first quantitative comparison');
+assert.deepEqual([...comparisonRows[1].querySelectorAll('td')].slice(1).map(td=>td.textContent),['1','3','0','-3'],'zero loose sheets and the negative difference remain visible');
+assert(comparisonRows[1].querySelector('td').textContent.includes(tableLongType),'a long glass name is preserved, not abbreviated or removed to force the layout');
+for(const row of comparisonRows){
+ const cells=[...row.querySelectorAll('td')];assert.equal(cells.length,5);
+ cells.forEach((cell,index)=>assert.equal(cell.getAttribute('data-label'),comparisonHeaders[index].textContent));
+ for(const cell of cells.slice(1))assert(cell.classList.contains('table-cell-number'),'quantities have a numeric cell contract rather than arbitrary word wrapping');
+ assert.equal(cells[0].classList.contains('table-cell-number'),false,'glass dimensions inside descriptive text are not numeric columns');
+ assert(!row.textContent.includes('Origem não determinada'));
+}
+const comparisonRegion=comparisonTable.closest('.table-scroll');assert(comparisonRegion);
+assert.equal(comparisonRegion.getAttribute('role'),'region');assert(comparisonRegion.getAttribute('aria-label'));
+assert.equal(comparisonRegion.getAttribute('tabindex'),'0','a wide table must be reachable for keyboard scrolling');
+assert.deepEqual(tableUI.records(),tableRecords,'formatting and rendering do not rewrite count evidence');
+assert.equal(tableUI.calls.filter(call=>call.name==='invd_command').length,0);
+await tableUI.route('items');
+const longTableRow=[...tableUI.main.querySelectorAll('.available-items tbody tr')].find(row=>row.textContent.includes(tableLongInvoice));assert(longTableRow);
+const invoiceCell=[...longTableRow.querySelectorAll('td')].find(td=>td.textContent===tableLongInvoice);assert(invoiceCell);assert.equal(invoiceCell.classList.contains('table-cell-number'),false,'invoice identifiers are not parsed as stock quantities');
+const compactCode=longTableRow.querySelector('.item-link');assert.equal(compactCode.getAttribute('href'),'#item='+tableCountBoxes[0].id);assert.equal(compactCode.title,tableCountBoxes[0].data.code);assert(!compactCode.closest('td').classList.contains('table-cell-number'));
+await tableUI.route('history');const historyDate=tableUI.main.querySelector('tbody td');assert(historyDate);assert.equal(historyDate.classList.contains('table-cell-number'),false,'calendar dates retain their text-column semantics');
+assert.equal(tableUI.calls.filter(call=>call.name==='invd_command').length,0);
+tableUI.document.getElementById('logout-button').click();await flush();
+console.log('PASS: accessible scroll regions and column labels preserve long glass/invoice identities, exact reconciliation quantities and signed differences, without repeated origin cells or stock mutations. No browser viewport measurement in this DOM test.');

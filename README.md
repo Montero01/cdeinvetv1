@@ -213,3 +213,9 @@ Na conferência concluída, **Exportar conferência XLSX** gera abas de resumo, 
 Em **Itens**, selecione as caixas e use **Imprimir etiquetas selecionadas**. A janela consulta o cadastro atual e monta uma etiqueta de **100 × 60 mm por página**, com logo, data de entrada, QR e código de barras integrais. Caixas abertas, sem saldo ou não localizadas não entram na seleção; caixas fechadas em conferência podem ser impressas. A impressão não realiza baixa nem altera quantidades. O mesmo ajuste de papel 100 × 60 mm, escala real e margens zero da impressão individual vale para o lote; a confirmação do equipamento físico continua necessária.
 
 `inventory-export.js` e `tests/inventory-export.mjs` verificam o XLSX real por escrita/leitura com a biblioteca local. O QA DOM verifica o fluxo, a duração, a impressão em lote, a preservação dos códigos e as exportações.
+
+## Tabelas no desktop e no celular
+
+As tabelas mantêm larguras mínimas para descrições, códigos, datas e ações; cabeçalhos podem quebrar entre palavras, enquanto números permanecem alinhados e sem quebras internas. Tabelas largas usam rolagem horizontal dentro do próprio bloco, sem comprimir as descrições em poucas letras. A região de rolagem também pode receber foco pelo teclado. O espaçamento das células e das ações foi compactado, preservando alvos de toque no celular e as cores dos temas.
+
+Na comparação de caixas abertas e avulsas, os cinco campos são vidro, caixas abertas/a confirmar, chapas em caixas, avulsas e diferença em chapas. A observação sobre a origem aparece uma única vez abaixo da tabela, em vez de se repetir em cada linha. Os títulos completos continuam disponíveis nos cabeçalhos e os valores e cálculos permanecem iguais. O QA verifica estrutura acessível, texto integral e preservação das quantidades; dimensões renderizadas em aparelhos reais dependem da conferência visual.
