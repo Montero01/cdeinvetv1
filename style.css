@@ -701,3 +701,9 @@ fieldset.location-selection { grid-template-columns: minmax(0, 1fr); padding: 12
   body.label-print.label-batch-print > .label-panel { break-inside: avoid-page; page-break-inside: avoid; break-after: page; page-break-after: always; }
   body.label-print.label-batch-print > .label-panel:last-child { break-after: auto; page-break-after: auto; }
 }
+
+.catalog-option-row { gap: 12px; padding: 10px 0; }
+.catalog-option-name { min-width: 0; overflow-wrap: break-word; }
+.catalog-option-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 6px; flex: 0 0 auto; margin: 0; }
+.catalog-option-actions .button { min-height: 36px; padding: 7px 10px; font-size: .8125rem; }
+@media(max-width: 700px) { .catalog-option-actions { max-width: 55%; } .catalog-option-actions .button { min-height: 44px; } }

@@ -79,6 +79,25 @@ $$;
 revoke all on function invd_private.catalog_text(text),invd_private.catalog_key(text,text),invd_private.catalog_value(text,text) from public,anon,authenticated;
 create index invd_catalog_normalized on public.inventarydaily_table((data->>'category'),invd_private.catalog_key(data->>'category',data->>'value'))where kind='catalog';
 
+-- Referências de domínio mantêm os rótulos do cadastro disponíveis no histórico.
+create function invd_private.catalog_in_use(category text,label text)returns boolean language sql stable set search_path=''as $$
+with source as(
+ select kind,data from public.inventarydaily_table where kind in('box','loose','reorder_rule','stock_move','inventory')
+),documents as(
+ select data as spec from source where kind in('box','loose','reorder_rule','stock_move')
+ union all select data->'spec'from source where kind='stock_move'and jsonb_typeof(data->'spec')='object'
+ union all select snapshot.value->'data'from source s cross join lateral jsonb_array_elements(case when jsonb_typeof(s.data->'box_snapshot')='array'then s.data->'box_snapshot'else'[]'::jsonb end)snapshot where s.kind='inventory'and jsonb_typeof(snapshot.value->'data')='object'
+ union all select summary.value from source s cross join lateral jsonb_array_elements(case when jsonb_typeof(s.data->'summary'->'groups')='array'then s.data->'summary'->'groups'else'[]'::jsonb end)summary where s.kind='inventory'
+)
+select exists(select 1 from documents d where case
+ when category in('type','color')then invd_private.catalog_key(category,d.spec->>category)=invd_private.catalog_key(category,label)
+ when category='thickness'then invd_private.catalog_key(category,d.spec->>'thickness_mm')=invd_private.catalog_key(category,label)
+ when category='warehouse'then exists(select 1 from(values(d.spec->>'warehouse'),(d.spec->>'received_warehouse'),(d.spec->>'from_warehouse'),(d.spec->>'to_warehouse'))w(value)where invd_private.catalog_key(category,w.value)=invd_private.catalog_key(category,label))
+ else false end)
+ or(category='warehouse'and exists(select 1 from source s cross join lateral jsonb_array_elements_text(case when jsonb_typeof(s.data->'warehouses')='array'then s.data->'warehouses'else'[]'::jsonb end)w(value)where s.kind='inventory'and invd_private.catalog_key(category,w.value)=invd_private.catalog_key(category,label)))
+$$;
+revoke all on function invd_private.catalog_in_use(text,text)from public,anon,authenticated;
+
 create function invd_private.scope_has(locals jsonb,loc text)returns boolean language sql immutable set search_path=''as $$
 select exists(select 1 from jsonb_array_elements_text(coalesce(locals,'[]'))w where invd_private.catalog_key('warehouse',w.value)=invd_private.catalog_key('warehouse',loc))
 $$;
@@ -151,7 +170,7 @@ create function invd_private.command(p_action text,p_request_id uuid,p_payload j
 declare actor public.profiles;session public.inventarydaily_table;box public.inventarydaily_table;prev public.inventarydaily_table;row_id uuid;sid uuid;out jsonb;v jsonb;x jsonb;ids jsonb:='[]';d date;cat text;val text;n integer;qty numeric;existing_id uuid;canonical text;source_kind text;balance jsonb;available_q bigint;available_d bigint;move_q bigint;move_d bigint;from_loc text;to_loc text;new_box_id uuid;event_time timestamptz;batch_action text;batch_results jsonb;batch_quantity bigint;batch_damaged bigint;batch_box_ids jsonb;added_box_ids jsonb;added_box_states jsonb;added_box_snapshot jsonb;pending_box_ids jsonb;opening_box_ids jsonb;started_time timestamptz;elapsed_seconds bigint;
 begin
 if not invd_private.allowed() then raise exception 'Seu perfil não tem acesso ao inventário.' using errcode='42501';end if;
-if p_action in('inventory_delete','box_delete','reorder_rule_save','reorder_rule_delete') and not invd_private.manager() then raise exception 'Somente gerência, diretoria e master podem excluir ou gerenciar parâmetros de reposição.' using errcode='42501';end if;
+if p_action in('inventory_delete','box_delete','reorder_rule_save','reorder_rule_delete','catalog_delete') and not invd_private.manager() then raise exception 'Somente gerência, diretoria e master podem excluir ou gerenciar parâmetros de reposição.' using errcode='42501';end if;
 if p_request_id is null or p_payload is null or jsonb_typeof(p_payload)<>'object' or octet_length(p_payload::text)>1000000 then raise exception 'Requisição inválida ou muito grande.';end if;
 select * into actor from public.profiles where id=auth.uid();
 perform pg_advisory_xact_lock(763126,1);
@@ -295,7 +314,7 @@ session:=prev;sid:=session.id;
 if exists(select 1 from public.inventarydaily_table i where i.kind='inventory' and i.work_date>session.work_date and invd_private.scopes_overlap(i.data->'warehouses',session.data->'warehouses'))then raise exception 'Existe um inventário posterior. Exclua primeiro o inventário mais recente para preservar a sequência do estoque.';end if;
 if session.data->>'status'='closed'and exists(select 1 from public.inventarydaily_table m where m.kind='stock_move'and m.created_at>coalesce((session.data->>'closed_at')::timestamptz,session.updated_at)and(invd_private.scope_has(session.data->'warehouses',m.data->>'from_warehouse')or invd_private.scope_has(session.data->'warehouses',m.data->>'to_warehouse')))then raise exception 'Há movimentações de estoque posteriores nos locais desta contagem. Preserve este inventário para manter os saldos e a auditoria.';end if;
 if session.data->>'status'='closed' then
-for box in select * from public.inventarydaily_table b where b.kind='box' and (session.data->'expected') @> jsonb_build_array(b.id)loop
+for box in select * from public.inventarydaily_table b where b.kind='box' and coalesce(b.data->>'status','')<>'deleted' and (session.data->'expected') @> jsonb_build_array(b.id)loop
  val:=session.data->'before_states'->box.id::text->>'status';
  if val is null then
   -- Inventários do piloto anteriores à captura do estado: reconstituir pelo histórico preservado.
@@ -317,12 +336,41 @@ delete from public.inventarydaily_table where parent_id=sid and kind in('scan','
 delete from public.inventarydaily_table where id=sid;
 sid:=null;
 else
-if exists(select 1 from public.inventarydaily_table where kind='stock_move'and(data->>'box_id'=prev.id::text or data->>'created_box_id'=prev.id::text))then raise exception 'Esta caixa possui movimentações de estoque. Utilize baixa manual para retirar seu saldo, preservando a auditoria.';end if;
-if exists(select 1 from public.inventarydaily_table i where i.kind='inventory' and (i.data->'expected') @> jsonb_build_array(prev.id))or exists(select 1 from public.inventarydaily_table x where x.kind in('scan','decision')and x.data->>'box_id'=prev.id::text)then raise exception 'Este item está vinculado a um inventário. Exclua primeiro os inventários que o utilizaram, começando pelo mais recente.';end if;
-out:=jsonb_build_object('id',prev.id,'deleted',true,'deleted_kind','box','previous',to_jsonb(prev));
-update public.inventarydaily_table set parent_id=null,data=data||jsonb_build_object('deleted_parent_id',prev.id)where parent_id=prev.id and kind='log';
-delete from public.inventarydaily_table where id=prev.id;
+if p_payload->'confirm_delete' is distinct from 'true'::jsonb or upper(trim(coalesce(p_payload->>'confirmation_text','')))<>'EXCLUIR'then raise exception 'Conclua as duas confirmações para excluir o item.';end if;
+if coalesce(jsonb_typeof(p_payload->'reason'),'null')<>'string'or coalesce(jsonb_typeof(p_payload->'updated_at'),'null')<>'string'then raise exception 'Atualize o item e informe o motivo da exclusão.';end if;
+begin event_time:=(p_payload->>'updated_at')::timestamptz;exception when others then raise exception 'Versão do item inválida. Atualize os dados.';end;
+if event_time is null or not isfinite(event_time)or prev.updated_at is distinct from event_time then raise exception 'Este item foi alterado desde a seleção. Atualize os dados antes de excluí-lo.';end if;
+if prev.data->>'status'='deleted'then raise exception 'Este item já foi excluído. Consulte o histórico.';end if;
+if exists(select 1 from public.inventarydaily_table i where i.kind='inventory'and i.data->>'status'='active'and(i.data->'expected'@>jsonb_build_array(prev.id)or invd_private.scope_has(i.data->'warehouses',prev.data->>'warehouse')))then raise exception 'Conclua o inventário em andamento no local antes de excluir este item.';end if;
+move_q:=case when prev.data->>'status'='sealed'then coalesce((prev.data->>'sheets')::bigint,0)else 0 end;
+move_d:=case when move_q>0 then coalesce((prev.data->>'damaged')::bigint,0)else 0 end;row_id:=null;
+if move_q>0 then
+ out:=invd_private.command('stock_writeoff',gen_random_uuid(),jsonb_build_object('source','box','box_id',prev.id,'quantity',move_q,'damaged',move_d,'reason',trim(p_payload->>'reason'),'deletion_request_id',p_request_id));
+ row_id:=(out->>'id')::uuid;
 end if;
+-- Mantém a identidade, as entradas originais e todos os vínculos históricos.
+select *into box from public.inventarydaily_table where id=prev.id;
+event_time:=clock_timestamp();
+update public.inventarydaily_table set data=box.data||jsonb_build_object('status','deleted','deleted_at',event_time,'deleted_by',actor.id,'deleted_by_name',actor.full_name,'delete_reason',trim(p_payload->>'reason'),'deleted_previous_status',prev.data->>'status','deleted_quantity',move_q,'deleted_damaged',move_d,'deletion_writeoff_id',row_id),updated_at=event_time where id=prev.id;
+out:=jsonb_build_object('id',prev.id,'deleted',true,'archived',true,'deleted_kind','box','previous',to_jsonb(prev),'removed_quantity',move_q,'removed_damaged',move_d,'writeoff_id',row_id);
+
+end if;
+elsif p_action='catalog_delete'then
+if coalesce(jsonb_typeof(p_payload->'reason'),'null')<>'string'or length(trim(p_payload->>'reason'))not between 3 and 2000 then raise exception 'Informe o motivo da exclusão (de 3 a 2000 caracteres).';end if;
+if coalesce(jsonb_typeof(p_payload->'id'),'null')<>'string'or coalesce(jsonb_typeof(p_payload->'updated_at'),'null')<>'string'or nullif(trim(p_payload->>'updated_at'),'')is null then raise exception 'Atualize os cadastros e selecione novamente a opção que deseja excluir.';end if;
+begin existing_id:=(p_payload->>'id')::uuid;event_time:=(p_payload->>'updated_at')::timestamptz;exception when others then raise exception 'Identificação ou versão da opção inválida. Atualize os dados.';end;
+if existing_id is null or event_time is null or not isfinite(event_time)then raise exception 'Identificação ou versão da opção inválida. Atualize os dados.';end if;
+select *into prev from public.inventarydaily_table where id=existing_id and kind='catalog'for update;
+if prev.id is null then raise exception 'Opção não encontrada. Atualize os cadastros antes de tentar novamente.';end if;
+if prev.updated_at is distinct from event_time then raise exception 'Esta opção foi alterada desde a seleção. Atualize os cadastros antes de excluí-la.';end if;
+cat:=prev.data->>'category';val:=invd_private.catalog_text(prev.data->>'value');
+if cat is null or cat not in('type','color','thickness','warehouse')or val is null or val=''then raise exception 'Opção de cadastro inválida.';end if;
+if invd_private.catalog_in_use(cat,val)then raise exception 'Não é possível excluir "%": esta opção está vinculada a itens, parâmetros ou conferências.',val;end if;
+-- Remove rótulos equivalentes de cadastros antigos, sem reaparecer por duplicidade.
+select coalesce(jsonb_agg(to_jsonb(c)order by c.created_at,c.id),'[]'),coalesce(jsonb_agg(c.id order by c.created_at,c.id),'[]')into v,ids from(select *from public.inventarydaily_table where kind='catalog'and data->>'category'=cat and invd_private.catalog_key(cat,data->>'value')=invd_private.catalog_key(cat,val)order by created_at,id for update)c;
+update public.inventarydaily_table set parent_id=null,data=data||jsonb_build_object('deleted_parent_id',parent_id)where kind='log'and parent_id in(select value::uuid from jsonb_array_elements_text(ids));
+delete from public.inventarydaily_table where kind='catalog'and id in(select value::uuid from jsonb_array_elements_text(ids));
+out:=jsonb_build_object('id',prev.id,'deleted',true,'deleted_kind','catalog','category',cat,'value',val,'ids',ids,'previous',v);
 elsif p_action='catalog_add' then
 cat:=p_payload->>'category';val:=invd_private.catalog_text(p_payload->>'value');
 if cat not in('type','color','thickness','warehouse') or cat is null or val is null or length(val) not between 1 and 120 then raise exception 'Categoria ou valor inválido.';end if;

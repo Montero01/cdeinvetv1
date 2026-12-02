@@ -27,7 +27,7 @@ begin perform public.invd_command('box_delete',gen_random_uuid(),jsonb_build_obj
 perform set_config('request.jwt.claim.sub',current_setting('cde.qa.manager'),true);
 begin perform public.invd_command('inventory_delete',gen_random_uuid(),jsonb_build_object('id',inv2,'reason',''));raise exception 'Excluiu sem motivo';exception when raise_exception then if sqlerrm='Excluiu sem motivo'then raise;end if;end;
 begin perform public.invd_command('inventory_delete',gen_random_uuid(),jsonb_build_object('id',inv1,'reason','Teste'));raise exception 'Excluiu fora de ordem';exception when raise_exception then if sqlerrm='Excluiu fora de ordem'then raise;end if;end;
-begin perform public.invd_command('box_delete',gen_random_uuid(),jsonb_build_object('id',a,'reason','Teste'));raise exception 'Excluiu caixa vinculada';exception when raise_exception then if sqlerrm='Excluiu caixa vinculada'then raise;end if;end;
+begin perform public.invd_command('box_delete',gen_random_uuid(),jsonb_build_object('id',a,'reason','Teste'));raise exception 'Excluiu sem dupla confirmação';exception when raise_exception then if sqlerrm='Excluiu sem dupla confirmação'then raise;end if;end;
 payload:=jsonb_build_object('id',inv2,'reason','Remover teste');r:=public.invd_command('inventory_delete',req,payload);
 assert (r->>'deleted')::boolean,'inventário não excluído';assert public.invd_command('inventory_delete',req,payload)=r,'retry não idempotente';
 assert not exists(select 1 from public.inventarydaily_table where id=inv2 or(parent_id=inv2 and kind in('scan','loose','decision'))),'sobrou inventário/filhos';
@@ -38,7 +38,7 @@ assert(select data->>'status'from public.inventarydaily_table where id=c)='seale
 assert not exists(select 1 from public.inventarydaily_table where id=c and data?'opened_on'),'sobrou data de abertura';
 perform public.invd_command('inventory_delete',gen_random_uuid(),jsonb_build_object('id',inv1,'reason','Remover teste anterior'));
 assert(select data->>'status'from public.inventarydaily_table where id=b)='sealed','fallback não restaurou estado original';
-req:=gen_random_uuid();payload:=jsonb_build_object('id',a,'reason','Apagar caixa teste');r:=public.invd_command('box_delete',req,payload);assert not exists(select 1 from public.inventarydaily_table where id=a),'caixa não excluída';assert public.invd_command('box_delete',req,payload)=r,'retry item não idempotente';
+req:=gen_random_uuid();payload:=jsonb_build_object('id',a,'updated_at',(select updated_at from public.inventarydaily_table where id=a),'reason','Apagar caixa teste','confirm_delete',true,'confirmation_text','EXCLUIR');r:=public.invd_command('box_delete',req,payload);assert(select data->>'status' from public.inventarydaily_table where id=a)='deleted','caixa não encerrada';assert public.invd_command('box_delete',req,payload)=r,'retry item não idempotente';
 assert exists(select 1 from public.inventarydaily_table where kind='log' and data->>'action'='box_delete' and data->'result'->'previous'->>'id'=a::text and created_by=current_setting('cde.qa.manager')::uuid),'sem auditoria da exclusão';
 end$$;
 reset role;

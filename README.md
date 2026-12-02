@@ -46,11 +46,15 @@ Sem build obrigatório; GitHub Pages serve os arquivos da raiz. Bibliotecas loca
 
 ## Exclusão de registros de teste
 
-Gerência, diretoria e master veem **× Excluir inventário** na conferência em andamento, no histórico e na conferência concluída. **× Excluir item** fica na página individual da caixa. É necessário informar um motivo e confirmar a exclusão. A ação remove o registro operacional; os logs, autoria, motivo e dados excluídos permanecem na auditoria.
+Gerência, diretoria e master veem **× Excluir inventário** na conferência em andamento, no histórico e na conferência concluída. A exclusão de inventário exige motivo e confirmação, remove a contagem e seus lançamentos e preserva a auditoria. Somente a última contagem dos locais envolvidos pode ser removida; movimentos posteriores que dependem dela impedem a exclusão. As caixas ainda cadastradas retornam ao estado anterior, enquanto itens já excluídos permanecem encerrados.
 
-Somente o último inventário dos locais envolvidos pode ser excluído. Se houver contagens posteriores nesses locais, remover do mais recente para o mais antigo. Contagens de outros locais são independentes. Movimentações posteriores que dependem da contagem impedem sua exclusão para preservar os saldos. Excluir uma contagem concluída restaura o estado anterior das caixas (inclusive não localizadas), remove suas leituras, avulsas e decisões e permite iniciar novamente naquela data. Uma caixa usada em inventários só pode ser excluída após remover as contagens que a referenciam. Isso evita alterar o histórico físico de outras conferências. A exclusão direta no editor do Supabase pode falhar por esses vínculos; usar a ação do aplicativo mantém a auditoria e resolve as dependências.
+**× Excluir item** fica na página da caixa e é restrito ao nível gerencial já autorizado no Inventário. O fluxo tem duas etapas: conferir o saldo/motivo e marcar a primeira confirmação; depois digitar **EXCLUIR** na segunda tela e confirmar. O servidor exige as confirmações e a versão atual do item. Uma caixa em local com inventário ativo precisa aguardar o encerramento.
 
-`tests/delete-records.sql` validou exclusões gerenciais, bloqueio de operadores, ordem temporal, vínculos, restauração, auditoria e reenvio seguro com fixtures isoladas em rollback. Nenhum dado de teste do usuário foi apagado automaticamente.
+A exclusão do item é um encerramento do cadastro operacional, com `status=deleted`. Para uma caixa fechada, apenas o saldo restante, inclusive avarias, recebe baixa no local atual. Transferências e baixas anteriores permanecem, sem repetição. Caixas abertas, não localizadas ou sem saldo são encerradas sem debitar avulsas ou outras caixas. A caixa originada por agrupamento pode ser encerrada pelo saldo atual, preservando o débito original das avulsas. Não há estorno retroativo automático.
+
+O registro original, nota fiscal, identidade, metadados da entrada, movimentos e snapshots históricos são mantidos para auditoria. A etiqueta fica inativa, sem impressão ou novas operações, e o item aparece no bloco recolhido de registros encerrados. Excluir uma contagem antiga não reativa caixas já excluídas. Os códigos continuam reservados. Reenviar a mesma requisição retorna o resultado anterior sem repetir baixas.
+
+`tests/delete-records.sql` verifica a remoção gerencial de conferências, ordem temporal, restauração, auditoria e reenvio seguro. `tests/catalog-item-management.sql` também verifica a exclusão de itens movimentados, saldo restante no destino, preservação de avulsas/reagrupamentos, dupla confirmação e proteção contra reativação. Os testes usam fixtures isoladas e rollback; nenhum registro operacional é excluído automaticamente.
 
 ## Impressão da etiqueta
 
@@ -121,7 +125,7 @@ Na aba **Movimentações**, os usuários autorizados do inventário podem:
 - **Baixa manual:** retirar chapas de uma caixa fechada ou do saldo avulso. A baixa pode ser parcial; a caixa sem saldo passa a `depleted` e deixa de contar como estoque disponível. A quantidade avariada retirada também deve respeitar o saldo.
 - **Transferir:** mover a caixa inteira (mantendo ID/código) ou uma quantidade de avulsas para outro local. A origem diminui e o destino aumenta, sem criar chapas.
 
-Todas exigem motivo, identificação do autor, validação de saldo no servidor e repetição segura por request ID. O saldo de chapas boas e avariadas é conferido separadamente. Operações são registradas em `inventarydaily_table` com `kind=stock_move`; não há novas tabelas ou bancos. Caixas com movimentação não podem ser apagadas por exclusão de cadastro; a baixa é o caminho para retirar o saldo mantendo o histórico.
+Todas exigem motivo, identificação do autor, validação de saldo no servidor e repetição segura por request ID. O saldo de chapas boas e avariadas é conferido separadamente. Operações são registradas em `inventarydaily_table` com `kind=stock_move`; não há novas tabelas ou bancos. A gerência também pode encerrar uma caixa movimentada com dupla confirmação: o saldo atual é baixado e o cadastro e seus movimentos permanecem no histórico.
 
 O estoque atual usa caixas com quantidade/local atualizados e avulsas da última contagem de cada local mais seus débitos/créditos posteriores. Agrupamento desconta avulsas e cria caixa apenas uma vez; transferências e baixas de caixa não são descontadas outra vez na apuração. A nova contagem de um local substitui sua base anterior. Snapshots das caixas e resumos preservam os valores das conferências antigas mesmo quando depois ocorre transferência ou baixa.
 
@@ -219,3 +223,14 @@ Em **Itens**, selecione as caixas e use **Imprimir etiquetas selecionadas**. A j
 As tabelas mantêm larguras mínimas para descrições, códigos, datas e ações; cabeçalhos podem quebrar entre palavras, enquanto números permanecem alinhados e sem quebras internas. Tabelas largas usam rolagem horizontal dentro do próprio bloco, sem comprimir as descrições em poucas letras. A região de rolagem também pode receber foco pelo teclado. O espaçamento das células e das ações foi compactado, preservando alvos de toque no celular e as cores dos temas.
 
 Na comparação de caixas abertas e avulsas, os cinco campos são vidro, caixas abertas/a confirmar, chapas em caixas, avulsas e diferença em chapas. A observação sobre a origem aparece uma única vez abaixo da tabela, em vez de se repetir em cada linha. Os títulos completos continuam disponíveis nos cabeçalhos e os valores e cálculos permanecem iguais. O QA verifica estrutura acessível, texto integral e preservação das quantidades; dimensões renderizadas em aparelhos reais dependem da conferência visual.
+
+
+## Gerenciamento das opções de cadastro
+
+Os seletores usam exclusivamente as opções persistidas no catálogo, incluindo os valores iniciais já cadastrados. Uma opção excluída não reaparece por uma lista fixa do frontend. Adicionar opções continua disponível aos perfis já autorizados; **× Excluir opção** é restrito ao nível gerencial.
+
+As opções em uso por caixas, avulsas, regras de reposição, movimentações ou conferências ficam identificadas como **Em uso** e não podem ser removidas. O servidor repete a verificação na mesma transação da exclusão, considerando equivalências de caixa, espaços, Unicode e espessura numérica. Referências históricas, inclusive de itens encerrados, continuam protegidas. Logs isolados de criação/alteração não bloqueiam uma opção sem uso.
+
+A exclusão exige motivo, confirmação e versão atual. Grafias equivalentes antigas são removidas juntas e ficam preservadas no log. É possível cadastrar uma opção novamente de forma explícita; um reenvio da exclusão anterior não apaga o novo cadastro. Não são alterados saldos por uma mudança no catálogo.
+
+`sql/catalog-item-management.sql` contém a atualização das funções existentes, sem criar outras tabelas ou alterar perfis. Os testes SQL/DOM cobrem permissões, opções em uso, nomes equivalentes, reenvio, versão antiga e exclusão de caixas movimentadas preservando saldos/histórico.

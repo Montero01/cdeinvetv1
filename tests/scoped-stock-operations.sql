@@ -56,7 +56,7 @@ perform set_config('request.jwt.claim.sub',current_setting('qa.manager'),true);
 perform public.invd_command('inventory_delete',gen_random_uuid(),jsonb_build_object('id',j,'reason','QA excluir local independente'));
 assert not exists(select 1 from public.inventarydaily_table where id=j),'não excluiu contagem de local independente';
 begin perform public.invd_command('inventory_delete',gen_random_uuid(),jsonb_build_object('id',i,'reason','QA apagar base'));raise exception 'Excluiu base de movimentações';exception when raise_exception then if sqlerrm='Excluiu base de movimentações'then raise;end if;end;
-begin perform public.invd_command('box_delete',gen_random_uuid(),jsonb_build_object('id',packed,'reason','QA apagar agrupamento'));raise exception 'Excluiu caixa vinculada';exception when raise_exception then if sqlerrm='Excluiu caixa vinculada'then raise;end if;end;
+r:=public.invd_command('box_delete',gen_random_uuid(),jsonb_build_object('id',packed,'updated_at',(select updated_at from public.inventarydaily_table where id=packed),'reason','QA encerrar agrupamento','confirm_delete',true,'confirmation_text','EXCLUIR'));assert(r->>'removed_quantity')::int=3 and(select data->>'status'from public.inventarydaily_table where id=packed)='deleted','Não encerrou caixa movimentada com segurança';
 end$$;
 reset role;
 do $$declare p jsonb:='{"type":"Comum","color":"Incolor","thickness_mm":6,"width_mm":2000,"height_mm":1000,"warehouse":"QA-LOCAL-A"}';b jsonb;begin
